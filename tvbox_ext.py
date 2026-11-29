@@ -46,7 +46,7 @@ SRC = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else '.')
 DEF_URL = sys.argv[2] if len(sys.argv) > 2 else ''
 APP_NAME = (sys.argv[3] if len(sys.argv) > 3 else '').strip() or 'NZ'
 
-VER = 'VER-20261129-U87'   # 每改一次脚本必须同步这里（云端日志/排障只认它）
+VER = 'VER-20261129-U88'   # 每改一次脚本必须同步这里（云端日志/排障只认它）
 
 # ============ 可裁剪开关 ============
 # 2026-11-23 拆分：把"只提速、不改播放结果"和"改播放行为"分开，不再一把全关。
@@ -94,7 +94,7 @@ OPT_PUSH_BTN = False          # 20 播放页「投屏」保持上游原样（汉
 OPT_RENDER_FIX = True         # 22 画面比例：修「填充」档拿 MeasureSpec 原值 + 补回像素宽高比（治拉扁）
 OPT_APP_UPDATE = True         # 23 关于页「检查更新」：在线检测新版本 APK 并引导安装（手动触发，不弹窗打扰）
 OPT_DEFAULT_CONFIG = True      # 24 首次启动把脚本第 2 参数(DEF_URL)写进 Hawk 默认订阅地址；已有配置不覆盖
-OPT_NETWORK_UA = True          # 25 网络层 UA 兜底：HTTP 请求没自带 UA 时补浏览器 UA；源自带 UA 不覆盖；拉订阅 UA 同步换浏览器身份
+OPT_NETWORK_UA = True          # 25 网络层兜底：空 UA 补浏览器身份；连接失败重试写死；订阅文本剥 UTF-8 BOM；源自带 UA 不覆盖
 # 内置更新信息（直接打包进 APP，不再依赖外部 update.json 清单）：主链接 + 备用链接两条，主链失败自动切备用。
 # 发新版时改这几项即可：
 #   UPDATE_VERSION_CODE 必须大于手机上当前安装包的 versionCode，否则提示「已是最新版本」；
@@ -5522,9 +5522,10 @@ def apply_default_config():
 
 
 def apply_network_ua():
-    """网络层 UA 兜底：
+    """网络层兜底：
     1) catvod OkHttp 加拦截器——请求没自带 User-Agent 时补浏览器 UA，自带则原样放行；
-    2) ApiConfig 拉订阅配置写死的 okhttp/3.15 换成浏览器身份。
+    2) ApiConfig 拉订阅配置写死的 okhttp/3.15 换成浏览器身份；
+    3) 两条 client 分支显式连接失败重试；订阅/集合文本剥 UTF-8 BOM。
     不覆盖源脚本/爬虫自带 UA，不动播放器内核与下载链路。"""
     UA = 'Mozilla/5.0 (Linux; Android 12; M2101K6G) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36'
     L = chr(10)
@@ -5559,12 +5560,12 @@ def apply_network_ua():
         b1 = 'return client = base.newBuilder().dns(dns()).build();'
         if b1 not in t:
             fail('OkHttp 锚点丢失：base client 分支', 'apply_network_ua')
-        t = t.replace(b1, 'return client = base.newBuilder().dns(dns()).addInterceptor(UA_FALLBACK_INTERCEPTOR).build();', 1)
+        t = t.replace(b1, 'return client = base.newBuilder().dns(dns()).retryOnConnectionFailure(true).addInterceptor(UA_FALLBACK_INTERCEPTOR).build();', 1)
 
         b2 = '        setOkHttpSsl(builder);'
         if b2 not in t:
             fail('OkHttp 锚点丢失：裸 builder SSL', 'apply_network_ua')
-        t = t.replace(b2, '        builder.addInterceptor(UA_FALLBACK_INTERCEPTOR);' + L + b2, 1)
+        t = t.replace(b2, '        builder.addInterceptor(UA_FALLBACK_INTERCEPTOR);' + L + '        builder.retryOnConnectionFailure(true);' + L + b2, 1)
 
         write_text(oh, t)
         log('OkHttp 已加空 UA 兜底拦截器')
@@ -5583,6 +5584,32 @@ def apply_network_ua():
         log('拉订阅 UA 已是浏览器身份，跳过')
     else:
         fail('ApiConfig 锚点丢失：userAgent', 'apply_network_ua')
+
+    # ---- 3) 订阅文本剥 UTF-8 BOM（﻿），防带 BOM 的源解析卡壳 ----
+    b = read_text(ac)
+    changed_bom = False
+    f1 = '    public static String FindResult(String json, String configKey) {' + L + '        String content = json;'
+    f1n = ('    public static String FindResult(String json, String configKey) {' + L
+           + '        String content = json == null ? "" : json.replace("\\ufeff", "");')
+    if f1 in b:
+        b = b.replace(f1, f1n, 1)
+        changed_bom = True
+    elif 'json.replace("\\ufeff"' not in b:
+        fail('ApiConfig 锚点丢失：FindResult 入口', 'apply_network_ua')
+
+    f2 = '        String trimContent = content.trim();'
+    f2n = '        String trimContent = content.replace("\\ufeff", "").trim();'
+    if f2 in b:
+        b = b.replace(f2, f2n, 1)
+        changed_bom = True
+    elif 'content.replace("\\ufeff", "").trim()' not in b:
+        fail('ApiConfig 锚点丢失：trimJsonObject', 'apply_network_ua')
+
+    if changed_bom:
+        write_text(ac, b)
+        log('订阅文本已加 BOM 剥离（FindResult + trimJsonObject）')
+    else:
+        log('BOM 剥离已存在，跳过')
 
 
 def apply_crash_guard():
