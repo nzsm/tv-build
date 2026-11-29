@@ -46,7 +46,7 @@ SRC = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else '.')
 DEF_URL = sys.argv[2] if len(sys.argv) > 2 else ''
 APP_NAME = (sys.argv[3] if len(sys.argv) > 3 else '').strip() or 'NZ'
 
-VER = 'VER-20261129-U88'   # 每改一次脚本必须同步这里（云端日志/排障只认它）
+VER = 'VER-20261129-U90'   # 每改一次脚本必须同步这里（云端日志/排障只认它）
 
 # ============ 可裁剪开关 ============
 # 2026-11-23 拆分：把"只提速、不改播放结果"和"改播放行为"分开，不再一把全关。
@@ -4660,16 +4660,22 @@ def apply_scrim_bg():
         return tag[:-1] + L + '        android:background="' + drawable + '">'
 
     if OPT_SCRIM_GRADIENT:
-        def gshape(angle):
+        def gshape(angle, stops):
+            items = ''.join(
+                '        <item android:offset="' + str(off) + '" android:color="' + col + '" />' + L
+                for off, col in stops)
             return ('<?xml version="1.0" encoding="utf-8"?>' + L +
                     '<shape xmlns:android="http://schemas.android.com/apk/res/android"' + L +
                     '    android:shape="rectangle">' + L +
-                    '    <gradient android:angle="' + str(angle) + '" android:type="linear"' + L +
-                    '        android:startColor="#B4000000" android:endColor="#00000000" />' + L +
+                    '    <gradient android:angle="' + str(angle) + '" android:type="linear">' + L +
+                    items + '    </gradient>' + L +
                     '</shape>')
-        # 270=从上往下：顶沿最深，往下渐透；90=从下往上：底沿最深，往上渐透
-        write_text(os.path.join(dr, 'tk_scrim_top.xml'), gshape(270))
-        write_text(os.path.join(dr, 'tk_scrim_bottom.xml'), gshape(90))
+        # 270=从上往下：顶沿起，往下早点全透（顶部通透、不压片名）；
+        # 90=从下往上：底沿起，深色段拉长到一半才变淡（压住下方字幕，按钮/字幕区分开）。
+        top_stops = [(0.0, '#8C000000'), (0.4, '#00000000')]
+        bottom_stops = [(0.0, '#B4000000'), (0.5, '#4D000000'), (1.0, '#00000000')]
+        write_text(os.path.join(dr, 'tk_scrim_top.xml'), gshape(270, top_stops))
+        write_text(os.path.join(dr, 'tk_scrim_bottom.xml'), gshape(90, bottom_stops))
         top_bg, bot_bg = '@drawable/tk_scrim_top', '@drawable/tk_scrim_bottom'
     else:
         write_text(os.path.join(dr, 'tk_scrim.xml'),
@@ -4695,6 +4701,9 @@ def apply_scrim_bg():
     if k < 0 or e <= k:
         fail('底板锚点丢失：顶部行容器')
     nt = put_bg(t[k:e], top_bg)
+    # 给顶部外层行容器补稳定 id，供控制器随控制栏一起显隐（修隐藏后背板残留）
+    if '@+id/tk_top_bar' not in nt:
+        nt = nt[:-1] + ' android:id="@+id/tk_top_bar">'
     if OPT_SCRIM_GRADIENT:
         # 渐变带往下补 40dp 内边距自然延伸，避免渐变太短出硬边；纯色不需要
         if 'android:paddingBottom="40dp"' not in nt:
@@ -4708,6 +4717,48 @@ def apply_scrim_bg():
         log('顶部/底部底板：两段线性渐变（屏幕边 #B4000000 → 全透），顶部延伸 40dp')
     else:
         log('顶部/底部底板：整块均匀半透明 #8C000000（纯色，不渐变）')
+
+
+def apply_top_bar_visibility():
+    """顶部背板残留修复。
+
+    基线隐藏控制栏时只 GONE 左右两个内层容器，挂渐变背板的外层行容器一直 VISIBLE，
+    于是文字没了、半透明背板还留在画面上。这里给外层容器绑字段，随 1002/1003 一起显隐，
+    并补齐基线漏掉的右容器 mTopRoot2 隐藏。"""
+    vp = jp(VOD)
+    v = read_text(vp)
+    L = chr(10)
+
+    # 1) 字段声明
+    if 'LinearLayout mTopBar;' not in v:
+        fld = '    LinearLayout mTopRoot2;'
+        if fld not in v:
+            fail('VodController 锚点丢失：mTopRoot2 字段', 'apply_top_bar_visibility')
+        v = v.replace(fld, fld + L + '    LinearLayout mTopBar;', 1)
+
+    # 2) initView 绑定
+    bind = '        mTopRoot2 = findViewById(R.id.tv_top_r_container);'
+    if 'mTopBar = findViewById(R.id.tk_top_bar);' not in v:
+        if bind not in v:
+            fail('VodController 锚点丢失：mTopRoot2 绑定', 'apply_top_bar_visibility')
+        v = v.replace(bind, bind + L + '        mTopBar = findViewById(R.id.tk_top_bar);', 1)
+
+    # 3) 显示分支 1002：补外层容器 VISIBLE
+    show_anchor = '                        mTopRoot2.setVisibility(VISIBLE);'
+    if 'mTopBar.setVisibility(VISIBLE);' not in v:
+        if show_anchor not in v:
+            fail('VodController 锚点丢失：1002 显示分支', 'apply_top_bar_visibility')
+        v = v.replace(show_anchor, show_anchor + L + '                        mTopBar.setVisibility(VISIBLE);', 1)
+
+    # 4) 隐藏分支 1003：补右容器 + 外层容器 GONE
+    hide_anchor = '                        mTopRoot1.setVisibility(GONE);'
+    if 'mTopBar.setVisibility(GONE);' not in v:
+        if hide_anchor not in v:
+            fail('VodController 锚点丢失：1003 隐藏分支', 'apply_top_bar_visibility')
+        v = v.replace(hide_anchor, hide_anchor + L + '                        mTopRoot2.setVisibility(GONE);' + L + '                        mTopBar.setVisibility(GONE);', 1)
+
+    write_text(vp, v)
+    log('顶部背板残留修复：外层行容器随控制栏一起显隐，补齐右容器隐藏')
 
 
 def apply_screen_default():
@@ -6016,6 +6067,7 @@ def main():
     if OPT_DANMU_DOUBLE: _step('apply_danmu_doubletap', apply_danmu_doubletap)
     if OPT_GRADIENT_BG: _step('apply_gradient_bg', apply_gradient_bg)
     if OPT_SCRIM_BG: _step('apply_scrim_bg', apply_scrim_bg)
+    if OPT_SCRIM_BG: _step('apply_top_bar_visibility', apply_top_bar_visibility)
     if OPT_SCREEN_ON: _step('apply_screen_default', apply_screen_default)
     _step('apply_danmu_default', apply_danmu_default)
     if OPT_AD_SWITCH: _step('apply_ad_switch_final', apply_ad_switch_final)
