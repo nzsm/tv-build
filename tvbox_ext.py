@@ -46,7 +46,7 @@ SRC = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else '.')
 DEF_URL = sys.argv[2] if len(sys.argv) > 2 else ''
 APP_NAME = (sys.argv[3] if len(sys.argv) > 3 else '').strip() or 'NZ'
 
-VER = 'VER-20261128-U86'   # 每改一次脚本必须同步这里（云端日志/排障只认它）
+VER = 'VER-20261129-U87'   # 每改一次脚本必须同步这里（云端日志/排障只认它）
 
 # ============ 可裁剪开关 ============
 # 2026-11-23 拆分：把"只提速、不改播放结果"和"改播放行为"分开，不再一把全关。
@@ -94,6 +94,7 @@ OPT_PUSH_BTN = False          # 20 播放页「投屏」保持上游原样（汉
 OPT_RENDER_FIX = True         # 22 画面比例：修「填充」档拿 MeasureSpec 原值 + 补回像素宽高比（治拉扁）
 OPT_APP_UPDATE = True         # 23 关于页「检查更新」：在线检测新版本 APK 并引导安装（手动触发，不弹窗打扰）
 OPT_DEFAULT_CONFIG = True      # 24 首次启动把脚本第 2 参数(DEF_URL)写进 Hawk 默认订阅地址；已有配置不覆盖
+OPT_NETWORK_UA = True          # 25 网络层 UA 兜底：HTTP 请求没自带 UA 时补浏览器 UA；源自带 UA 不覆盖；拉订阅 UA 同步换浏览器身份
 # 内置更新信息（直接打包进 APP，不再依赖外部 update.json 清单）：主链接 + 备用链接两条，主链失败自动切备用。
 # 发新版时改这几项即可：
 #   UPDATE_VERSION_CODE 必须大于手机上当前安装包的 versionCode，否则提示「已是最新版本」；
@@ -5129,6 +5130,13 @@ def self_check():
         ap = read_text(jp('app/src/main/java/com/github/tvbox/osc/base/App.java'))
         if 'tkDefaultConfig' not in ap or 'HawkConfig.API_URL' not in ap:
             fails.append('App 缺内置默认订阅地址写入（首启会拉取配置失败）')
+    if OPT_NETWORK_UA:
+        oh = read_text(jp('app/src/main/java/com/github/catvod/net/OkHttp.java'))
+        if 'UA_FALLBACK_INTERCEPTOR' not in oh or 'addInterceptor' not in oh:
+            fails.append('OkHttp 缺空 UA 兜底拦截器')
+        ac = read_text(jp('app/src/main/java/com/github/tvbox/osc/api/ApiConfig.java'))
+        if 'okhttp/3.15' in ac:
+            fails.append('ApiConfig 拉订阅 UA 仍是 okhttp/3.15')
     if fails:
         print('  !! 产物体检不通过 %d 项：' % len(fails))
         for f in fails[:20]:
@@ -5511,6 +5519,70 @@ def apply_default_config():
     t = t.replace(hawk_init, inject, 1)
     write_text(ap, t)
     log('内置默认订阅地址已写入首次启动 Hawk 默认值')
+
+
+def apply_network_ua():
+    """网络层 UA 兜底：
+    1) catvod OkHttp 加拦截器——请求没自带 User-Agent 时补浏览器 UA，自带则原样放行；
+    2) ApiConfig 拉订阅配置写死的 okhttp/3.15 换成浏览器身份。
+    不覆盖源脚本/爬虫自带 UA，不动播放器内核与下载链路。"""
+    UA = 'Mozilla/5.0 (Linux; Android 12; M2101K6G) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36'
+    L = chr(10)
+
+    # ---- 1) OkHttp.java 全局兜底拦截器 ----
+    oh = jp('app/src/main/java/com/github/catvod/net/OkHttp.java')
+    t = read_text(oh)
+    if 'UA_FALLBACK_INTERCEPTOR' not in t:
+        imp = 'import okhttp3.Call;'
+        if imp not in t:
+            fail('OkHttp 锚点丢失：import okhttp3.Call', 'apply_network_ua')
+        t = t.replace(imp, imp + L + 'import okhttp3.Interceptor;' + L + 'import java.io.IOException;', 1)
+
+        fld = '    private static OkHttpClient client;'
+        if fld not in t:
+            fail('OkHttp 锚点丢失：client 字段', 'apply_network_ua')
+        const = (fld + L
+                 + '    // tkNetworkUA：请求未自带 User-Agent 时兜底补浏览器 UA；已自带原样放行' + L
+                 + '    private static final String UA_FALLBACK = "' + UA + '";' + L
+                 + '    private static final Interceptor UA_FALLBACK_INTERCEPTOR = new Interceptor() {' + L
+                 + '        @Override' + L
+                 + '        public Response intercept(Interceptor.Chain chain) throws IOException {' + L
+                 + '            Request request = chain.request();' + L
+                 + '            if (request.header("User-Agent") == null) {' + L
+                 + '                request = request.newBuilder().header("User-Agent", UA_FALLBACK).build();' + L
+                 + '            }' + L
+                 + '            return chain.proceed(request);' + L
+                 + '        }' + L
+                 + '    };')
+        t = t.replace(fld, const, 1)
+
+        b1 = 'return client = base.newBuilder().dns(dns()).build();'
+        if b1 not in t:
+            fail('OkHttp 锚点丢失：base client 分支', 'apply_network_ua')
+        t = t.replace(b1, 'return client = base.newBuilder().dns(dns()).addInterceptor(UA_FALLBACK_INTERCEPTOR).build();', 1)
+
+        b2 = '        setOkHttpSsl(builder);'
+        if b2 not in t:
+            fail('OkHttp 锚点丢失：裸 builder SSL', 'apply_network_ua')
+        t = t.replace(b2, '        builder.addInterceptor(UA_FALLBACK_INTERCEPTOR);' + L + b2, 1)
+
+        write_text(oh, t)
+        log('OkHttp 已加空 UA 兜底拦截器')
+    else:
+        log('OkHttp 兜底拦截器已存在，跳过')
+
+    # ---- 2) ApiConfig 拉订阅 UA ----
+    ac = jp('app/src/main/java/com/github/tvbox/osc/api/ApiConfig.java')
+    a = read_text(ac)
+    old_ua = 'private final String userAgent = "okhttp/3.15";'
+    if old_ua in a:
+        a = a.replace(old_ua, 'private final String userAgent = "' + UA + '";', 1)
+        write_text(ac, a)
+        log('拉订阅配置 UA 已换成浏览器身份')
+    elif UA in a:
+        log('拉订阅 UA 已是浏览器身份，跳过')
+    else:
+        fail('ApiConfig 锚点丢失：userAgent', 'apply_network_ua')
 
 
 def apply_crash_guard():
@@ -5931,6 +6003,7 @@ def main():
     _step('apply_detail_btn_row', apply_detail_btn_row)   # 详情页按钮行等分，修下载粉底被裁
     _step('apply_version_code', apply_version_code)       # versionCode 日期化
     if OPT_DEFAULT_CONFIG: _step('apply_default_config', apply_default_config)  # 首启写入内置默认订阅地址
+    if OPT_NETWORK_UA: _step('apply_network_ua', apply_network_ua)          # 网络层空 UA 兜底 + 拉订阅浏览器身份
     _step('apply_crash_guard', apply_crash_guard)         # 闪退留痕
     _step('apply_about_version', apply_about_version)     # 关于页显示版本 + 崩溃记录
     if OPT_APP_UPDATE: _step('apply_update', apply_update)   # 关于页「检查更新」在线升级
