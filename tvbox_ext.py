@@ -46,7 +46,7 @@ SRC = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else '.')
 DEF_URL = sys.argv[2] if len(sys.argv) > 2 else ''
 APP_NAME = (sys.argv[3] if len(sys.argv) > 3 else '').strip() or 'NZ'
 
-VER = 'VER-20261129-U92'   # 每改一次脚本必须同步这里（云端日志/排障只认它）
+VER = 'VER-20261129-U93'   # 每改一次脚本必须同步这里（云端日志/排障只认它）
 
 # ============ 可裁剪开关 ============
 # 2026-11-23 拆分：把"只提速、不改播放结果"和"改播放行为"分开，不再一把全关。
@@ -94,8 +94,9 @@ OPT_PUSH_BTN = False          # 20 播放页「投屏」保持上游原样（汉
 OPT_RENDER_FIX = True         # 22 画面比例：修「填充」档拿 MeasureSpec 原值 + 补回像素宽高比（治拉扁）
 OPT_APP_UPDATE = True         # 23 关于页「检查更新」：在线检测新版本 APK 并引导安装（手动触发，不弹窗打扰）
 OPT_DEFAULT_CONFIG = True      # 24 首次启动把脚本第 2 参数(DEF_URL)写进 Hawk 默认订阅地址；已有配置不覆盖
-OPT_NETWORK_UA = True          # 25 网络层：连接失败重试 + 订阅文本剥 BOM；UA 兜底拦截器/订阅 UA 已回退基线，源脚本自带 UA 自行控制
+OPT_NETWORK_UA = True          # 25 网络层：空 UA 兜底浏览器身份 + 连接失败重试 + 订阅文本剥 BOM；源脚本自带 UA 原样优先
 OPT_TIMEOUT_TUNE = True        # 26 超时均衡：解析取地址 18s、起播兜底 22s；HTTP 建连 10s、读写 15s；不动播放器内部分片重试与下载链路
+OPT_EXO_UA_FALLBACK = True     # 27 Exo 播放侧：解析结果未带 UA 时兜底浏览器身份（对齐 IJK），避免用内核默认标识被校验 UA 的流服务器拒
 # 内置更新信息（直接打包进 APP，不再依赖外部 update.json 清单）：主链接 + 备用链接两条，主链失败自动切备用。
 # 发新版时改这几项即可：
 #   UPDATE_VERSION_CODE 必须大于手机上当前安装包的 versionCode，否则提示「已是最新版本」；
@@ -5184,8 +5185,15 @@ def self_check():
             fails.append('App 缺内置默认订阅地址写入（首启会拉取配置失败）')
     if OPT_NETWORK_UA:
         oh = read_text(jp('app/src/main/java/com/github/catvod/net/OkHttp.java'))
-        if 'UA_FALLBACK_INTERCEPTOR' in oh or 'UA_FALLBACK' in oh:
-            fails.append('OkHttp 残留已移除的 UA 兜底拦截器')
+        if 'UA_FALLBACK_INTERCEPTOR' not in oh or 'addInterceptor' not in oh:
+            fails.append('OkHttp 缺空 UA 兜底拦截器')
+        ac = read_text(jp('app/src/main/java/com/github/tvbox/osc/api/ApiConfig.java'))
+        if 'okhttp/3.15' in ac:
+            fails.append('ApiConfig 拉订阅 UA 仍是 okhttp/3.15')
+    if OPT_EXO_UA_FALLBACK:
+        eh = read_text(jp('player/src/main/java/xyz/doikki/videoplayer/exo/ExoMediaSourceHelper.java'))
+        if 'TK_DEFAULT_PLAYER_UA' not in eh:
+            fails.append('Exo 缺空 UA 兜底常量')
     if fails:
         print('  !! 产物体检不通过 %d 项：' % len(fails))
         for f in fails[:20]:
@@ -5571,32 +5579,71 @@ def apply_default_config():
 
 
 def apply_network_ua():
-    """网络层加固（UA 兜底拦截器与订阅 UA 已按反馈回退到基线：源脚本/爬虫自带 UA 自行控制，空 UA 维持 OkHttp 默认行为）：
-    1) 两条 client 分支显式连接失败重试；
-    2) 订阅/集合文本剥 UTF-8 BOM，防带 BOM 的源解析卡壳。
-    不动播放器内核与下载链路。"""
+    """网络层加固：
+    1) OkHttp 空 UA 兜底拦截器：请求未自带 User-Agent 时补浏览器身份，自带原样放行；
+    2) 两条 client 分支显式连接失败重试；
+    3) ApiConfig 拉订阅配置用浏览器身份；
+    4) 订阅/集合文本剥 UTF-8 BOM，防带 BOM 的源解析卡壳。
+    不覆盖源脚本/爬虫自带 UA，不动播放器内核与下载链路。"""
+    UA = 'Mozilla/5.0 (Linux; Android 12; M2101K6G) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36'
     L = chr(10)
 
-    # ---- 1) OkHttp.java：连接失败重试（UA 兜底拦截器已移除）----
+    # ---- 1) OkHttp.java：UA 兜底拦截器 + 连接失败重试 ----
     oh = jp('app/src/main/java/com/github/catvod/net/OkHttp.java')
     t = read_text(oh)
-    if 'retryOnConnectionFailure(true)' not in t:
+    if 'UA_FALLBACK_INTERCEPTOR' not in t:
+        imp = 'import okhttp3.Call;'
+        if imp not in t:
+            fail('OkHttp 锚点丢失：import okhttp3.Call', 'apply_network_ua')
+        if 'import okhttp3.Interceptor;' not in t:
+            t = t.replace(imp, imp + L + 'import okhttp3.Interceptor;' + L + 'import java.io.IOException;', 1)
+
+        fld = '    private static OkHttpClient client;'
+        if fld not in t:
+            fail('OkHttp 锚点丢失：client 字段', 'apply_network_ua')
+        const = (fld + L
+                 + '    // tkNetworkUA：请求未自带 User-Agent 时兜底补浏览器 UA；已自带原样放行' + L
+                 + '    private static final String UA_FALLBACK = "' + UA + '";' + L
+                 + '    private static final Interceptor UA_FALLBACK_INTERCEPTOR = new Interceptor() {' + L
+                 + '        @Override' + L
+                 + '        public Response intercept(Interceptor.Chain chain) throws IOException {' + L
+                 + '            Request request = chain.request();' + L
+                 + '            if (request.header("User-Agent") == null) {' + L
+                 + '                request = request.newBuilder().header("User-Agent", UA_FALLBACK).build();' + L
+                 + '            }' + L
+                 + '            return chain.proceed(request);' + L
+                 + '        }' + L
+                 + '    };')
+        t = t.replace(fld, const, 1)
+
         b1 = 'return client = base.newBuilder().dns(dns()).build();'
         if b1 not in t:
             fail('OkHttp 锚点丢失：base client 分支', 'apply_network_ua')
-        t = t.replace(b1, 'return client = base.newBuilder().dns(dns()).retryOnConnectionFailure(true).build();', 1)
+        t = t.replace(b1, 'return client = base.newBuilder().dns(dns()).retryOnConnectionFailure(true).addInterceptor(UA_FALLBACK_INTERCEPTOR).build();', 1)
 
         b2 = '        setOkHttpSsl(builder);'
         if b2 not in t:
             fail('OkHttp 锚点丢失：裸 builder SSL', 'apply_network_ua')
-        t = t.replace(b2, '        builder.retryOnConnectionFailure(true);' + L + b2, 1)
+        t = t.replace(b2, '        builder.addInterceptor(UA_FALLBACK_INTERCEPTOR);' + L + '        builder.retryOnConnectionFailure(true);' + L + b2, 1)
         write_text(oh, t)
-        log('OkHttp 已加连接失败重试（UA 兜底拦截器已移除）')
+        log('OkHttp 已加空 UA 兜底拦截器 + 连接失败重试')
     else:
-        log('OkHttp 连接重试已存在，跳过')
+        log('OkHttp 兜底拦截器已存在，跳过')
 
-    # ---- 2) 订阅文本剥 UTF-8 BOM（﻿），防带 BOM 的源解析卡壳 ----
+    # ---- 2) ApiConfig 拉订阅 UA ----
     ac = jp('app/src/main/java/com/github/tvbox/osc/api/ApiConfig.java')
+    a = read_text(ac)
+    old_ua = 'private final String userAgent = "okhttp/3.15";'
+    if old_ua in a:
+        a = a.replace(old_ua, 'private final String userAgent = "' + UA + '";', 1)
+        write_text(ac, a)
+        log('拉订阅配置 UA 已换成浏览器身份')
+    elif UA in a:
+        log('拉订阅 UA 已是浏览器身份，跳过')
+    else:
+        fail('ApiConfig 锚点丢失：userAgent', 'apply_network_ua')
+
+    # ---- 3) 订阅文本剥 UTF-8 BOM（﻿），防带 BOM 的源解析卡壳 ----
     b = read_text(ac)
     changed_bom = False
     f1 = '    public static String FindResult(String json, String configKey) {' + L + '        String content = json;'
@@ -5673,6 +5720,34 @@ def apply_timeout_tune():
             o = o.replace(old_n, new_n, 1)
         write_text(oh, o)
     log('超时均衡：解析 18s / 起播 22s；HTTP 建连 10s、读写 15s')
+
+
+def apply_exo_ua_fallback():
+    """Exo 播放侧空 UA 兜底：解析结果 headers 没带 User-Agent 时，补浏览器身份（对齐 IJK 的默认 UA），
+    避免 Exo 用内核默认标识去拉流，被校验 UA 的流服务器拒。源脚本自带 UA 原样优先。"""
+    PLAYER_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36'
+    L = chr(10)
+    eh = jp('player/src/main/java/xyz/doikki/videoplayer/exo/ExoMediaSourceHelper.java')
+    e = read_text(eh)
+    if 'TK_DEFAULT_PLAYER_UA' in e:
+        log('Exo 空 UA 兜底已存在，跳过')
+        return
+
+    fld = '    public static final String HEADER_FORMAT = "TVBox-Format";'
+    if fld not in e:
+        fail('Exo 锚点丢失：HEADER_FORMAT 常量', 'apply_exo_ua_fallback')
+    e = e.replace(fld, fld + L + '    private static final String TK_DEFAULT_PLAYER_UA = "' + PLAYER_UA + '";', 1)
+
+    old = '        mHttpDataSourceFactory.setUserAgent(userAgent);'
+    if e.count(old) != 1:
+        fail('Exo 锚点丢失：setUserAgent', 'apply_exo_ua_fallback')
+    new = ('        if (userAgent == null || userAgent.trim().isEmpty()) {' + L
+           + '            userAgent = TK_DEFAULT_PLAYER_UA;' + L
+           + '        }' + L
+           + old)
+    e = e.replace(old, new, 1)
+    write_text(eh, e)
+    log('Exo 播放侧：空 UA 兜底浏览器身份（对齐 IJK）')
 
 
 def apply_crash_guard():
@@ -6096,6 +6171,7 @@ def main():
     if OPT_DEFAULT_CONFIG: _step('apply_default_config', apply_default_config)  # 首启写入内置默认订阅地址
     if OPT_NETWORK_UA: _step('apply_network_ua', apply_network_ua)          # 网络层空 UA 兜底 + 拉订阅浏览器身份
     if OPT_TIMEOUT_TUNE: _step('apply_timeout_tune', apply_timeout_tune)      # 超时均衡：解析/起播/HTTP 分层超时
+    if OPT_EXO_UA_FALLBACK: _step('apply_exo_ua_fallback', apply_exo_ua_fallback)  # Exo 空 UA 兜底浏览器身份
     _step('apply_crash_guard', apply_crash_guard)         # 闪退留痕
     _step('apply_about_version', apply_about_version)     # 关于页显示版本 + 崩溃记录
     if OPT_APP_UPDATE: _step('apply_update', apply_update)   # 关于页「检查更新」在线升级
