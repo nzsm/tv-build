@@ -1,19 +1,24 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""TVBox 底部菜单定制 —— 按已经确认的规则一次做到位
-
-图标：takagen 那套，26dp，图形占画布 22/24，视觉等大；重播是完整圆环 + 居中三角。
-汉字：10dp 细体、不压扁、单行，和图标左右居中，图标与汉字紧贴。
-间距：每个按钮左右 6dp，相邻约半个图标宽。
-整排：去掉横向滚动，固定居中。
-底板：全部 @null（无底）。
-进度条：在按钮上方；条高 4dp、thumb 1dp、左右各收 24dp；时间紧贴条两端、上下居中。
-片头/片尾：上格 26dp 放时间（当图标位对齐），下格 10dp 放汉字。
-文字：上集 / 下集 / 旋屏；播放器名用 IJK / EXO / MX / Reex / Kodi / VLC。
-隐藏：视轨、搜弹幕（布局里压 0dp，运行时再物理摘除）。
-不动：播放内核、播放器实现、任何解码逻辑。
+"""TVBox 二次定制补丁脚本 —— 对上游客户端源码做锚点增量注入，不改上游构建流程
 
 用法：python3 tvbox_ext.py <源码目录> <默认订阅地址> <APP名称>
+
+设计原则
+  · 只做字符串锚点替换，每处替换都断言命中次数；锚点漂移就 fail 中止，绝不静默跳过。
+  · 全流程可重复执行：第二遍检测到标记就跳过，不会重复注入。
+  · 每个功能一个 apply_xxx()，由 main() 里的 _step() 顺序挂载，开关在文件上部统一控制。
+
+脚本做的事
+  一 界面：底栏 20 键（takagen 图标 26dp、汉字 10dp 细体、间距 6dp、无底板、去掉横向滚动）
+         顶部/底部半透明底板、设置页三列、片头片尾对齐、进度条、控制栏蒙版
+  二 播放：比例修复（IJK 按 SAR 折算、Exo 回上游）、起播提速（IJK 探测 1s、Exo 水位 8s/20s、死线路 15s 换线）
+         解析失败自动换解析器、Exo/IJK 空 UA 兜底
+  三 订阅：连接失败重试、文本剥 BOM；拉订阅 okhttp 优先，失败换浏览器 UA 只重试一次（不循环）
+  四 默认值：DNS 关闭、去广告关闭（只改默认值，设置页开关保留，想开随时手动开）
+  五 其他：下载（含下载目录切换）、搜索增强、内置在线更新（主备双链）
+
+不动：播放内核、播放器实现、任何解码逻辑。
 """
 import base64
 import re
@@ -46,7 +51,7 @@ SRC = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else '.')
 DEF_URL = sys.argv[2] if len(sys.argv) > 2 else ''
 APP_NAME = (sys.argv[3] if len(sys.argv) > 3 else '').strip() or 'NZ'
 
-VER = 'VER-20261130-U101'   # 每改一次脚本必须同步这里（云端日志/排障只认它）
+VER = 'VER-20261201-U103'   # 每改一次脚本必须同步这里（云端日志/排障只认它）
 
 # ============ 可裁剪开关 ============
 # 2026-11-23 拆分：把"只提速、不改播放结果"和"改播放行为"分开，不再一把全关。
@@ -80,14 +85,14 @@ OPT_PAUSE_KEEP = False        # 11 暂停保活 + 底栏直接置可见 + 清遗
 OPT_GRADIENT_BG = False       # 12 顶部/底部渐变背板（旧三段渐变，已撤回，勿开）
 OPT_SCRIM_BG = True           # 12b 顶部/底部半透明底板总开关（False=两块都 @null 回上游）
 OPT_SCRIM_GRADIENT = True     # 12c 底板是否渐变：True=屏幕边最深→往中间两段渐透；False=均匀纯色 #8C000000
-OPT_SCREEN_ON = True          # 12c 屏显默认开：右上角网速/播放时间/系统时间默认显示
+OPT_SCREEN_ON = True          # 12c 屏显默认关：右上角网速/播放时间/系统时间出厂不显示，点底栏「屏显」才出来
 OPT_DOWNLOAD = True           # 13 下载按钮 + 选集弹窗 + 串行队列
 OPT_DOWNLOAD_DIR = True       # 13b 设置页「下载位置」：影片/tvbox（默认）或 下载/tvbox，预设目录切换
 OPT_SEARCH_BOOST = True       # 14 搜索增强（新源并入/每批 10 源）
 OPT_DANMU_ALPHA = True        # 15 弹幕透明度下限 10% → 0%
 OPT_DANMU_DOUBLE = True       # 16 弹幕按钮双击=关闭，单击=设置
-OPT_AD_SWITCH = True          # 17 去广告开关真正生效（关闭时零规则加载）
-OPT_DNS_DEFAULT = False       # 18 DNS 默认值（U100 关：保持上游 0=关闭，设置页仍可手动选 DoH）
+OPT_AD_SWITCH = True          # 17 去广告开关真正生效（关闭时零规则加载）；默认值由 29b 统一改成「关」
+OPT_DNS_DEFAULT = False       # 18 DNS 默认值：关（保持上游 0=关闭，设置页仍可手动选 DoH）
 OPT_TOP_TIME_FIX = False      # 19 右上角时间/网速显隐（已回上游，本项关闭）
 OPT_MERGE_SOURCE_ADS = True   # 21 合并源里的 ads 名单进过滤表（= 上游行为）
 OPT_PUSH_BTN = False          # 20 播放页「投屏」保持上游原样（汉字「投屏」+ DLNA 设备列表，不改「推送」）
@@ -97,18 +102,19 @@ OPT_RENDER_FIX_IJK = True     # 22c IJK 按 SAR 折算显示宽（基线 IJK 裸
 OPT_APP_UPDATE = True         # 23 关于页「检查更新」：在线检测新版本 APK 并引导安装（手动触发，不弹窗打扰）
 OPT_DEFAULT_CONFIG = False      # 24 首启内置订阅地址（已关闭：APK 不写死订阅，首启空白手动填；函数保留，需要再开）
 OPT_NETWORK_UA = True          # 25 网络层：连接失败重试 + 订阅文本剥 BOM（UA 身份相关拆成下面两个独立开关）
-OPT_UA_INTERCEPTOR = True     # 25a 全局 OkHttp 空 UA 兜底拦截器（U95 关：空 UA 维持 okhttp/内核默认身份，不补浏览器）
-OPT_SUB_UA_BROWSER = False     # 25b 拉订阅配置 UA 换成浏览器身份（U95 关：保持基线 okhttp/3.15）
-OPT_TIMEOUT_TUNE = True        # 26 超时均衡：解析取地址 18s、起播兜底 22s；HTTP 建连 10s、读写 15s；不动播放器内部分片重试与下载链路
-OPT_EXO_UA_FALLBACK = True    # 27 Exo 播放侧空 UA 兜底浏览器身份（U95 关：保持 Exo 内核原生默认标识）
-OPT_PARSE_HARDENING = True    # 28 解析失败同线路自动换 json 解析器重试（U95 关：回到基线 autoRetry 换候选/切内核/换线路重试链）
+OPT_UA_INTERCEPTOR = True     # 25a 全局 OkHttp「空 UA」兜底拦截器：只有 UA 为空才补，不覆盖已有 UA
+OPT_SUB_UA_BROWSER = False     # 25b 拉订阅 UA 强制换浏览器身份：关（开着会让按 UA 分流的源返回网页而非接口）
+OPT_PLAY_FAST_START = True     # 29 起播提速：IJK 探测 1s/1MB、Exo 水位 8s/20s/0.5s/1s（含 29b 去广告默认关）
+OPT_TIMEOUT_TUNE = True        # 26 超时均衡：解析取地址 18s、起播兜底 15s；HTTP 建连 10s、读写 15s；不动播放器内部分片重试与下载链路
+OPT_EXO_UA_FALLBACK = True    # 27 Exo 播放侧「空 UA」兜底：只补空值，有 UA 的请求不动
+OPT_PARSE_HARDENING = True    # 28 解析失败先在同线路换 json 解析器重试一次，再走基线的换候选/切内核/换线路
 # 内置更新信息（直接打包进 APP，不再依赖外部 update.json 清单）：主链接 + 备用链接两条，主链失败自动切备用。
 # 发新版时改这几项即可：
 #   UPDATE_VERSION_CODE 必须大于手机上当前安装包的 versionCode，否则提示「已是最新版本」；
 #   UPDATE_APK_URL / UPDATE_BACKUP_URL 换成新包直链，两条文件名保持一致；备用链留空则只走主链。
 UPDATE_VERSION_CODE = 103
 UPDATE_VERSION_NAME = '1.0.3'
-UPDATE_NOTE = '订阅拉取：okhttp 优先，拉不到再换浏览器 UA 只重试一次；DNS 默认关闭；去广告默认关闭（启动不加载规则，设置里可手动开）。'
+UPDATE_NOTE = '起播提速：IJK 探测 1s、Exo 水位收紧、死线路 15s 换线；订阅 okhttp 优先失败换浏览器 UA 重试一次；DNS 与去广告默认关闭（设置里可手动开）。'
 UPDATE_APK_URL = 'https://raw.githubusercontent.com/nzsm/tv-build/main/apk/TVBox_release-python64_20261128-0026.apk'
 UPDATE_BACKUP_URL = 'https://nzsm.github.io/tv-build/apk/TVBox_release-python64_20261128-0026.apk'
 LAYOUT = 'app/src/main/res/layout/player_vod_control_view.xml'
@@ -122,7 +128,6 @@ ICON_SIZE = '23dp'      # 图标位高度（26 → 23，整体缩 3dp）
 TEXT_SIZE = '8dp'       # 汉字（10 → 8）
 PAD_LR = '6dp'          # 每个按钮左右内边距 → 相邻 12dp ≈ 半个图标
 PAD_TB = '10dp'
-SEEK_INSET = '12dp'     # 进度条整行左右各收
 
 RENAME = {'play_pre': '上集', 'play_next': '下集', 'landscape_portrait': '旋屏',
           'play_player': 'EXO'}
@@ -1915,7 +1920,6 @@ BUILTIN_PAGE_SEL = ["iframe[src*='ads']", "iframe[src*='pop']", "script[src*='cn
 
 BUILTIN_STREAM_RE = [r'#EXT-X-DISCONTINUITY[^#]*#EXTINF[^#]*adjump', r'#EXT-X-DISCONTINUITY[^#]*#EXTINF[^#]*p1ayer', r'#EXTINF:\s*([0-4]\.\d+|5\.0),.*?(\/ad\/|_ad_|preroll|midroll|postroll)']
 
-BUILTIN_HEADER_HOSTS = ['ae01.alicdn.com', 'tips.gamevvip.com']
 
 # 播放页浮层广告文案（娱乐城/博彩/体彩/真人视讯这类，正常影视站不会这么写）
 BUILTIN_PAGE_TEXT = ["娱乐城", "博彩", "时时彩", "六合彩", "百家乐", "真人荷官", "体育投注", "滚球",
@@ -2299,8 +2303,6 @@ def apply_java():
     og = jp('app/src/main/java/com/github/tvbox/osc/util/OkGoHelper.java')
     if os.path.isfile(og):
         h = read_text(og)
-        old_dns = ('    private static final String dnsConfigJson = "["\n'
-                   + '            + "{\\\"name\\\": \\\"腾讯\\\", \\\"url\\\": \\\"https://doh.pub/dns-query\\\"}, "\n')
         i0 = h.find('    private static final String dnsConfigJson = ')
         i1 = h.find(';', h.find('";', i0)) + 1
         if i0 == -1 or i1 <= i0:
@@ -2327,7 +2329,7 @@ def apply_java():
             h = h.replace(old_lk, new_lk, 1)
         write_text(og, h)
 
-    for rel, cnt in (('ui/fragment/ModelSettingFragment.java', 2), ('ui/fragment/PlayFragment.java', 1)):
+    for rel, _ in (('ui/fragment/ModelSettingFragment.java', 2), ('ui/fragment/PlayFragment.java', 1)):
         fp = os.path.join(SRC, 'app/src/main/java/com/github/tvbox/osc', rel)
         if not os.path.isfile(fp):
             fail('缺失文件 ' + rel)
@@ -2617,8 +2619,6 @@ public class AdBlocker {
     else:
         fail('锚点丢失：投屏按钮的系统版本判定')
 
-    head = ('    public void updateDanmuSearchUiBtn() {' + '\n'
-            + '        if (mDanmuSearchUiBtn == null) return;')
     # 播放器/解码切换：replay 后控件标签可能被刷回旧值 → 延迟补刷一次
     for o, n in (
         ('listener.setAllowSwitchPlayer(false);',
@@ -2982,7 +2982,6 @@ def apply_download_dir():
 def apply_search_boost():
     """搜索结果偏少：源清单不自动增补、每批只 6 个源、单源 15s 超时、searchable=0 的源被排除、带书名号就搜不到。"""
     L = chr(10)
-    Q = '"'
 
     # ① 源池：只让真正支持搜索的源排队。searchable=0 的源搜不出结果，
     #    却会占满每批的并发名额、各自拖到 18 秒超时 —— 表现就是"全都搜不到东西"。
@@ -3719,7 +3718,6 @@ def apply_static_ui():
     if '@dimen/tk_btn_gap' in _x and 'android:layout_marginEnd="@dimen/vs_5"' not in _x:
         log('  = 底栏尺寸已静态化，跳过')
         return
-    d = os.path.join(res, 'values')
     dim = jp('app/src/main/res/values/tk_dimens.xml')
     base = ['<?xml version="1.0" encoding="utf-8"?>', '<resources>',
             '    <dimen name="tk_seek_inset">0dp</dimen>',
@@ -4181,7 +4179,6 @@ def apply_parse_hardening():
 def apply_slot_align():
     """收尾清理：清掉片头/片尾时间格上历史遗留的左右外边距（宽度只由「时间宽 + 2dp + 2dp」决定），
     并校验旋屏图标描边仍是 0.6。对齐本身由布局段写死，不在这里调。"""
-    L = chr(10)
     path = jp(LAYOUT)
     tree = ET.parse(path)
     root = tree.getroot()
@@ -4243,7 +4240,6 @@ def apply_text_stroke():
 
 def apply_top_transparent():
     """左上片名/分辨率、右上时间行/网速：去掉半透明底板，只留文字。"""
-    L = chr(10)
     ids = ['tv_info_name1', 'tv_videosize', 'tv_screen_display', 'tv_play_load_net_speed_right_top']
     path = jp(LAYOUT)
     tree = ET.parse(path)
@@ -4266,30 +4262,6 @@ def apply_top_transparent():
     log('顶部透明：%d 处去掉半透明底板（片名/分辨率/时间行/网速），只剩白字' % len(ids))
 
 
-def apply_top_fix_DISABLED():
-    """只保留一处纯性能改动：自适应 UI 在尺寸没变时不再重排。
-    顶部网速/时间的显隐、屏显开关全部回到上游原样。"""
-    L = chr(10)
-    vc_path = jp(VOD)
-    vc = read_text(vc_path)
-    if 'tkUiKey' in vc:
-        log('  = 自适应 UI 节流已存在，跳过')
-        return
-    a = '    private JSONObject mPlayerConfig = null;'
-    if vc.count(a) != 1:
-        fail('顶部修复锚点丢失：mPlayerConfig 字段')
-    vc = vc.replace(a, a + L + '    private int tkUiKey = 0;', 1)
-    a2 = '            if (mActivity == null) return;'
-    if vc.count(a2) != 1:
-        fail('顶部修复锚点丢失：tkAdaptiveUi 开头')
-    b2 = ('            if (mActivity == null) return;' + L +
-          '            // tk：尺寸没变就别再重排一次，避免每次刷新配置都 requestLayout' + L +
-          '            int tkKey = getWidth() * 31 + getHeight();' + L +
-          '            if (tkKey > 0 && tkKey == tkUiKey) return;' + L +
-          '            if (tkKey > 0) tkUiKey = tkKey;')
-    vc = vc.replace(a2, b2, 1)
-    write_text(vc_path, vc)
-    log('自适应 UI：尺寸不变不再重排（减卡顿）')
 
 
 def apply_danmu_alpha():
@@ -4427,7 +4399,6 @@ def lint_java_literals():
 
 def apply_single_layout():
     """播放页只留一份控制布局：box_vod_control_view（上游死文件，全工程零引用）及其专属背景一并删除。"""
-    L = chr(10)
     root = jp('app/src/main/res')
     box = os.path.join(root, 'layout', 'box_vod_control_view.xml')
     bg = os.path.join(root, 'drawable', 'box_controller_top_bg.xml')
@@ -4500,7 +4471,6 @@ def apply_render_fix():
     MH = 'player/src/main/java/xyz/doikki/videoplayer/render/MeasureHelper.java'
     EXO = 'player/src/main/java/xyz/doikki/videoplayer/exo/ExoMediaPlayer.java'
     IJK = 'player/src/main/java/xyz/doikki/videoplayer/ijk/IjkPlayer.java'
-    hit = 0
 
     # ---- 22-1 「填充」档（随主开关）----
     p = jp(MH)
@@ -4516,7 +4486,6 @@ def apply_render_fix():
         if t.count(a) != 1:
             fail('画面比例锚点丢失：MeasureHelper MATCH_PARENT')
         write_text(p, t.replace(a, b, 1))
-        hit += 1
 
     # ---- 22-2 EXO 补像素宽高比（子开关）----
     if OPT_RENDER_FIX_EXO:
@@ -4536,7 +4505,6 @@ def apply_render_fix():
             if t.count(a) != 1:
                 fail('画面比例锚点丢失：ExoMediaPlayer.onVideoSizeChanged')
             write_text(p, t.replace(a, b, 1))
-            hit += 1
     else:
         log('Exo 宽高比折算：关闭（保持基线上报编码宽高）')
 
@@ -4561,7 +4529,6 @@ def apply_render_fix():
             if t.count(a) != 1:
                 fail('画面比例锚点丢失：IjkPlayer.onVideoSizeChanged')
             write_text(p, t.replace(a, b, 1))
-            hit += 1
     else:
         log('IJK 宽高比折算：关闭（保持基线上报编码宽高）')
 
@@ -5008,7 +4975,7 @@ def audit_cross_ref():
     have = set()
     for f in _glob.glob(res + '/drawable*/*'):
         have.add(os.path.basename(f).split('.')[0])
-    for i, w, h in kids:
+    for i, w, _h in kids:
         n = find_id(root, i)
         for k in ('drawableTop', 'drawableBottom', 'drawableLeft', 'drawableRight'):
             v = n.get(A + k) if n is not None else None
@@ -5206,6 +5173,11 @@ def self_check():
     ac2 = read_text(jp('app/src/main/java/com/github/tvbox/osc/api/ApiConfig.java'))
     if 'tkAdaptiveSubUa' not in ac2 or 'TK_BROWSER_UA' not in ac2 or 'tkSubBad' not in ac2:
         fails.append('ApiConfig 缺订阅自适应 UA 兜底（tkAdaptiveSubUa）')
+    if OPT_PLAY_FAST_START:
+        if 'tkFastStartIjk' not in read_text(jp('app/src/main/java/com/github/tvbox/osc/player/IjkMediaPlayer.java')):
+            fails.append('IJK 缺起播探测收紧（tkFastStartIjk）')
+        if 'SWITCH_LINE_PLAY_TIMEOUT_MS = 15 * 1000L' not in read_text(jp('app/src/main/java/com/github/tvbox/osc/ui/fragment/PlayFragment.java')):
+            fails.append('起播兜底仍是 22s（未改 15s）')
     if OPT_EXO_UA_FALLBACK:
         eh = read_text(jp('player/src/main/java/xyz/doikki/videoplayer/exo/ExoMediaSourceHelper.java'))
         if 'TK_DEFAULT_PLAYER_UA' not in eh:
@@ -5237,7 +5209,7 @@ def _snap():
             except OSError:
                 pass
             continue
-        for dp, dns, fs in os.walk(p):
+        for dp, _dns, fs in os.walk(p):
             for f in fs:
                 fp = os.path.join(dp, f)
                 try:
@@ -5766,7 +5738,7 @@ def apply_network_ua():
 def apply_timeout_tune():
     """超时均衡调优（只调壳层 HTTP / 起播兜底，不动播放器内部分片重试与下载链路）：
     - 解析取播放地址 15s -> 18s，慢源多给一点空间；
-    - 起播兜底 20s -> 22s；
+    - 起播兜底 20s -> 15s（死线路更快换线）；
     - catvod OkHttp：建连 10s（快判域名不通），读/写 15s（留余量）。"""
     L = chr(10)
 
@@ -5781,10 +5753,10 @@ def apply_timeout_tune():
     elif new_r not in p:
         fail('超时锚点丢失：RESOLVE_PLAY_URL_TIMEOUT_MS', 'apply_timeout_tune')
     old_s = 'private static final long SWITCH_LINE_PLAY_TIMEOUT_MS = 20 * 1000L;'
-    new_s = 'private static final long SWITCH_LINE_PLAY_TIMEOUT_MS = 22 * 1000L;'
+    new_s = 'private static final long SWITCH_LINE_PLAY_TIMEOUT_MS = 15 * 1000L;'
     if old_s in p:
         p = p.replace(old_s, new_s, 1); ch = True
-    elif new_s not in p:
+    elif new_s not in p and 'SWITCH_LINE_PLAY_TIMEOUT_MS = 22 * 1000L' not in p:
         fail('超时锚点丢失：SWITCH_LINE_PLAY_TIMEOUT_MS', 'apply_timeout_tune')
     if ch:
         write_text(pf, p)
@@ -5812,7 +5784,62 @@ def apply_timeout_tune():
         if old_n in o:
             o = o.replace(old_n, new_n, 1)
         write_text(oh, o)
-    log('超时均衡：解析 18s / 起播 22s；HTTP 建连 10s、读写 15s')
+    log('超时均衡：解析 18s / 起播兜底 15s；HTTP 建连 10s、读写 15s')
+
+
+def apply_fast_start_play():
+    """起播提速（只动「首帧等待」和「死线路切换」，不碰解码、比例、线路顺序）：
+    1) IJK 点播分支：analyzeduration 1s、probesize 1MB —— 上游没设，ffmpeg 默认要探 5s/5MB，
+       这一段纯粹是开播前干等，收紧后首帧更快；解码路径完全不变。
+    2) Exo 缓冲水位：10s/25s/1s/1.5s -> 8s/20s/0.5s/1s —— 起播只需攒 0.5s 数据就出画面。
+    3) 起播兜底 22s -> 15s —— 线路已经死了(不等报错、一直转圈)时，快 7s 换下一条。"""
+    L = chr(10)
+
+    # ---- 1) IJK 点播分支起播探测 ----
+    ip = jp('app/src/main/java/com/github/tvbox/osc/player/IjkMediaPlayer.java')
+    it = read_text(ip)
+    if 'tkFastStartIjk' not in it:
+        a = '            mMediaPlayer.setOption(tv.danmaku.ijk.media.player.IjkMediaPlayer.OPT_CATEGORY_CODEC, "threads", "2");'
+        if it.count(a) != 1:
+            fail('IJK 起播锚点丢失（点播 threads=2）', 'apply_fast_start_play')
+        it = it.replace(a, a + L +
+            '            // tkFastStartIjk：起播只探测 1s / 1MB（默认 5s/5MB），首帧更快（解码路径不变）' + L +
+            '            mMediaPlayer.setOption(tv.danmaku.ijk.media.player.IjkMediaPlayer.OPT_CATEGORY_FORMAT, "analyzeduration", 1000 * 1000);' + L +
+            '            mMediaPlayer.setOption(tv.danmaku.ijk.media.player.IjkMediaPlayer.OPT_CATEGORY_FORMAT, "probesize", 1024 * 1000);', 1)
+        write_text(ip, it)
+        log('起播提速：IJK 点播探测 1s / 1MB')
+    else:
+        log('起播提速：IJK 已注入，跳过')
+
+    # ---- 2) Exo 缓冲水位 ----
+    old_b = '.setBufferDurationsMs(10_000, 25_000, 1_000, 1_500)'
+    new_b = '.setBufferDurationsMs(8_000, 20_000, 500, 1_000)'
+    hit = 0
+    for rel in ('player/src/main/java/xyz/doikki/videoplayer/exo/ExoMediaPlayer.java',
+                'app/src/main/java/com/github/tvbox/osc/player/ExoPlayer.java'):
+        fp = jp(rel)
+        if not os.path.isfile(fp):
+            fail('Exo 文件缺失：' + rel, 'apply_fast_start_play')
+        t = read_text(fp)
+        if old_b in t:
+            write_text(fp, t.replace(old_b, new_b))
+            hit += 1
+        elif new_b not in t:
+            fail('Exo 缓冲锚点丢失：' + rel, 'apply_fast_start_play')
+    log('起播提速：Exo 水位 %d 处改为 8s/20s/0.5s/1s' % hit)
+
+    # ---- 3) 起播兜底超时 ----
+    pf = jp('app/src/main/java/com/github/tvbox/osc/ui/fragment/PlayFragment.java')
+    pt = read_text(pf)
+    o22 = 'private static final long SWITCH_LINE_PLAY_TIMEOUT_MS = 22 * 1000L;'
+    n15 = 'private static final long SWITCH_LINE_PLAY_TIMEOUT_MS = 15 * 1000L;'
+    if o22 in pt:
+        write_text(pf, pt.replace(o22, n15, 1))
+        log('起播提速：起播兜底 22s -> 15s（解析超时仍 18s 不动）')
+    elif n15 in pt:
+        log('起播提速：起播兜底已是 15s，跳过')
+    else:
+        fail('起播兜底锚点丢失（既不是 22s 也不是 15s）', 'apply_fast_start_play')
 
 
 def apply_ad_default_off():
@@ -6226,7 +6253,7 @@ def apply_buffer_fix():
     t = read_text(exo1)
     old1 = '.setBufferDurationsMs(15_000, 30_000, 1_000, 3_000)'
     new1 = '.setBufferDurationsMs(10_000, 25_000, 1_000, 1_500)'
-    if new1 in t:
+    if new1 in t or '.setBufferDurationsMs(8_000, 20_000, 500, 1_000)' in t:
         log('EXO(player) 缓冲已是新值，跳过')
     elif old1 in t:
         t = t.replace(old1, new1, 1); write_text(exo1, t)
@@ -6237,7 +6264,7 @@ def apply_buffer_fix():
     exo2 = jp('app/src/main/java/com/github/tvbox/osc/player/ExoPlayer.java')
     t2 = read_text(exo2)
     new2 = '.setBufferDurationsMs(10_000, 25_000, 1_000, 1_500)'
-    if new2 in t2:
+    if new2 in t2 or '.setBufferDurationsMs(8_000, 20_000, 500, 1_000)' in t2:
         log('EXO(app) 缓冲已是新值，跳过')
     elif 'DEFAULT_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS' in t2:
         t2 = re.sub(r'\.setBufferDurationsMs\(\s*DefaultLoadControl\.DEFAULT_MIN_BUFFER_MS,\s*DefaultLoadControl\.DEFAULT_MAX_BUFFER_MS,\s*DefaultLoadControl\.DEFAULT_BUFFER_FOR_PLAYBACK_MS,\s*DefaultLoadControl\.DEFAULT_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS\)',
@@ -6340,6 +6367,7 @@ def main():
     _step('apply_full_preview_fix', apply_full_preview_fix)
     _step('apply_search_source_fix', apply_search_source_fix)
     if OPT_PARSE_HARDENING: _step('apply_parse_hardening', apply_parse_hardening)
+    if OPT_PLAY_FAST_START: _step('apply_fast_start_play', apply_fast_start_play)  # U102：起播提速
     _step('apply_ad_default_off', apply_ad_default_off)
     _step('self_check', self_check)
     _step('audit_cross_ref', audit_cross_ref)
