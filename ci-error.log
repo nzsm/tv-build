@@ -1,4 +1,4 @@
-# CI 失败日志  2026-11-30 13:53:40Z
+# CI 失败日志  2026-11-30 17:49:28Z
 
 ## 环境
 openjdk version "17.0.21.1" 2026-11-17
@@ -12,7 +12,7 @@ ANDROID_SDK_ROOT=/usr/local/lib/android/sdk
 /usr/local/lib/android/sdk/ndk/30.0.16248370
 
 ## 复现自检（源码目录状态）
--rw-r--r-- 1 runner runner 5296 Nov 30 13:53 tvboxos-src/gradlew
+-rwxr-xr-x 1 runner runner 5296 Nov 30 17:48 tvboxos-src/gradlew
 #!/usr/bin/env sh
 
 ##############################################################################
@@ -28,7 +28,126 @@ org.gradle.caching=true
 
 ## 增强脚本输出（最后 120 行）
 ```
-❌ ApiConfig.java 不存在
+  +   · 改 2 / 增 0 / 删 0 · 0.00s
+  + ▶ apply_exo_ua_fallback
+  + Exo 播放侧：空 UA 兜底浏览器身份（对齐 IJK）
+  +   · 改 1 / 增 0 / 删 0 · 0.00s
+  + ▶ apply_crash_guard
+  + App.onCreate 已装崩溃留痕（异常照旧抛给系统，只是先写一份记录）
+  +   · 改 1 / 增 1 / 删 0 · 0.00s
+  + ▶ apply_about_version
+  + 关于对话框新增两行：版本号 / 上次崩溃（崩溃行默认隐藏）
+  + AboutDialog 已绑定版本 / 崩溃记录
+  +   · 改 2 / 增 0 / 删 0 · 0.00s
+  + ▶ apply_update
+  + 关于对话框新增「检查更新」入口
+  + AboutDialog 已绑定「检查更新」
+  + 在线更新：关于页手动检查 → 对比版本号 → 确认后后台下载 APK → 调系统安装
+  +   · 改 2 / 增 1 / 删 0 · 0.00s
+  + ▶ apply_split_keepalive
+  + manifest：12 处 activity 已声明 configChanges（分屏不再重建）
+  + BaseActivity：新增 onConfigurationChanged → 重算 mm 基准
+  + PlayFragment：分屏保活 + 回桌面暂停
+  +   · 改 3 / 增 0 / 删 0 · 0.01s
+  + ▶ apply_portrait_bar
+  + 弹幕按钮：竖屏不再隐藏
+  + 竖屏底栏：9 格（上集/下集/倍速/旋屏/投屏/字幕/弹幕/片头/片尾），片头尾汉字随槽一起显示
+  +   · 改 1 / 增 0 / 删 0 · 0.00s
+  + ▶ apply_more_dialog
+  + 更多弹窗：竖屏入口，弹窗收纳 重播/默认播放器/硬解/重置/音轨/视轨
+  +   · 改 1 / 增 0 / 删 0 · 0.00s
+  + ▶ apply_buffer_fix
+  + EXO(player) 缓冲 15/30/1/3 → 10/25/1/1.5
+  + EXO(app) 缓冲 DEFAULT 常量 → 10/25/1/1.5
+  +   · 改 2 / 增 0 / 删 0 · 0.01s
+  + ▶ apply_full_preview_fix
+  + 详情页：全屏预览强制满屏 + 旋屏后重取预览尺寸
+  +   · 改 1 / 增 0 / 删 0 · 0.00s
+  + ▶ apply_sort_fallback
+  +    + 分类白名单过滤完为空时，回退该源全部分类
+  +    + 源无分类时补「全部」格子；切源清空态标记
+  +   · 改 2 / 增 0 / 删 0 · 0.00s
+  + ▶ apply_search_source_fix
+  + 搜索源筛选：勾哪个只搜哪个；一个不勾/勾选全部失效 = 全源照搜
+  + 搜索源筛选：发起搜索前重读勾选（不沿用旧快照）
+  +   · 改 3 / 增 0 / 删 0 · 0.01s
+  + ▶ apply_parse_hardening
+  + 解析加固：同线路自动换解析器重试（最多 3 个）
+  +   · 改 1 / 增 0 / 删 0 · 0.01s
+  + ▶ apply_fast_start_play
+  + 起播提速：IJK 点播探测 1s / 1MB
+  + 起播提速：Exo 水位 2 处改为 8s/20s/0.5s/1s
+  + 起播提速：起播兜底已是 15s，跳过
+  +   · 改 3 / 增 0 / 删 0 · 0.01s
+  + ▶ apply_ad_default_off
+  + 去广告默认值：4 个文件由「默认开」改为「默认关」（设置页开关保留）
+  + 去广告：AdBlocker 异常兜底同步改为「关」
+  +   · 改 4 / 增 0 / 删 0 · 0.01s
+  + ▶ self_check
+  + 自检通过：@color 全部存在，图标 20 个齐全
+  + 产物体检通过：启动图标 / 应用名 / 底栏结构 / 自愈链 / 下载入口 全部就位
+  +   · 改 0 / 增 0 / 删 0 · 0.01s
+  + ▶ audit_cross_ref
+  + 交叉体检通过：底栏 16 格全部在白名单内、图标齐全、补丁各注入一次、间距统一为 @dimen/tk_btn_gap
+  +   · 改 0 / 增 0 / 删 0 · 0.01s
+----------------------------------------------
+步骤明细（改=修改已有文件，增/删=文件数）：
+  write_icons                改0   增20  删0     0.01s
+  apply_layout               改2   增2   删0     0.01s
+  apply_top_width            改1   增0   删0     0.01s
+  apply_fast_start           改0   增0   删0     0.00s
+  apply_java                 改9   增2   删0     0.05s
+  apply_single_layout        改0   增0   删2     0.01s
+  apply_app_name             改1   增0   删0     0.00s
+  apply_app_icon             改5   增9   删0     0.00s
+  apply_top_transparent      改1   增0   删0     0.01s
+  apply_text_stroke          改0   增0   删0     0.00s
+  apply_static_ui            改4   增1   删0     0.01s
+  apply_slot_align           改0   增0   删0     0.01s
+  apply_btn_whitelist        改1   增0   删0     0.01s
+  apply_ad_safety            改0   增0   删0     0.00s
+  apply_speed_fix            改4   增0   删0     0.01s
+  apply_danmu_alpha          改2   增0   删0     0.00s
+  apply_danmu_doubletap      改1   增0   删0     0.00s
+  apply_scrim_bg             改1   增2   删0     0.00s
+  apply_top_bar_visibility   改1   增0   删0     0.00s
+  apply_screen_default       改0   增0   删0     0.00s
+  apply_danmu_default        改1   增0   删0     0.00s
+  apply_ad_switch_final      改1   增0   删0     0.00s
+  apply_render_fix           改2   增0   删0     0.00s
+  apply_download             改4   增1   删0     0.01s
+  apply_download_dir         改2   增0   删0     0.01s
+  apply_search_boost         改2   增0   删0     0.01s
+  apply_spacing              改1   增0   删0     0.01s
+  apply_download_anywhere    改3   增3   删0     0.01s
+  apply_detail_btn_row       改1   增0   删0     0.00s
+  apply_version_code         改1   增0   删0     0.00s
+  apply_network_ua           改2   增0   删0     0.01s
+  apply_adaptive_sub_ua      改1   增0   删0     0.00s
+  apply_timeout_tune         改2   增0   删0     0.00s
+  apply_exo_ua_fallback      改1   增0   删0     0.00s
+  apply_crash_guard          改1   增1   删0     0.00s
+  apply_about_version        改2   增0   删0     0.00s
+  apply_update               改2   增1   删0     0.00s
+  apply_split_keepalive      改3   增0   删0     0.01s
+  apply_portrait_bar         改1   增0   删0     0.00s
+  apply_more_dialog          改1   增0   删0     0.00s
+  apply_buffer_fix           改2   增0   删0     0.01s
+  apply_full_preview_fix     改1   增0   删0     0.00s
+  apply_sort_fallback        改2   增0   删0     0.00s
+  apply_search_source_fix    改3   增0   删0     0.01s
+  apply_parse_hardening      改1   增0   删0     0.01s
+  apply_fast_start_play      改3   增0   删0     0.01s
+  apply_ad_default_off       改4   增0   删0     0.01s
+  self_check                 改0   增0   删0     0.01s
+  audit_cross_ref            改0   增0   删0     0.01s
+  注意：以下步骤 0 改动，若它本应生效，说明锚点漂移了 —— apply_fast_start、apply_text_stroke、apply_slot_align、apply_ad_safety、apply_screen_default、self_check、audit_cross_ref
+总耗时 0.3s
+  · 锚点替换审计：普通未命中 2 处、结构锚点未命中 0 处
+      · 普通锚点未命中：        mTkDownloadBtn = findViewById(R.id.play_download); / 
+      · 普通锚点未命中：    TextView mTkDownloadBtn; / 
+==============================================
+=== 完成 ===
 ```
 
 ## 产物与自检痕迹
@@ -36,9 +155,407 @@ org.gradle.caching=true
 ```
 
 ## gradle: What went wrong
+* What went wrong:
+Execution failed for task ':app:compilePython64ReleaseJavaWithJavac'.
+> Compilation failed; see the compiler error output for details.
+
+* Try:
+> Run with --info or --debug option to get more log output.
+> Run with --scan to get full insights.
+
+* Exception is:
+org.gradle.api.tasks.TaskExecutionException: Execution failed for task ':app:compilePython64ReleaseJavaWithJavac'.
+	at org.gradle.api.internal.tasks.execution.ExecuteActionsTaskExecuter.lambda$executeIfValid$1(ExecuteActionsTaskExecuter.java:142)
+	at org.gradle.internal.Try$Failure.ifSuccessfulOrElse(Try.java:282)
+	at org.gradle.api.internal.tasks.execution.ExecuteActionsTaskExecuter.executeIfValid(ExecuteActionsTaskExecuter.java:140)
+	at org.gradle.api.internal.tasks.execution.ExecuteActionsTaskExecuter.execute(ExecuteActionsTaskExecuter.java:128)
+	at org.gradle.api.internal.tasks.execution.CleanupStaleOutputsExecuter.execute(CleanupStaleOutputsExecuter.java:77)
+	at org.gradle.api.internal.tasks.execution.FinalizePropertiesTaskExecuter.execute(FinalizePropertiesTaskExecuter.java:46)
+	at org.gradle.api.internal.tasks.execution.ResolveTaskExecutionModeExecuter.execute(ResolveTaskExecutionModeExecuter.java:51)
+	at org.gradle.api.internal.tasks.execution.SkipTaskWithNoActionsExecuter.execute(SkipTaskWithNoActionsExecuter.java:57)
+	at org.gradle.api.internal.tasks.execution.SkipOnlyIfTaskExecuter.execute(SkipOnlyIfTaskExecuter.java:56)
+	at org.gradle.api.internal.tasks.execution.CatchExceptionTaskExecuter.execute(CatchExceptionTaskExecuter.java:36)
+	at org.gradle.api.internal.tasks.execution.EventFiringTaskExecuter$1.executeTask(EventFiringTaskExecuter.java:77)
+	at org.gradle.api.internal.tasks.execution.EventFiringTaskExecuter$1.call(EventFiringTaskExecuter.java:55)
+	at org.gradle.api.internal.tasks.execution.EventFiringTaskExecuter$1.call(EventFiringTaskExecuter.java:52)
+	at org.gradle.internal.operations.DefaultBuildOperationRunner$CallableBuildOperationWorker.execute(DefaultBuildOperationRunner.java:204)
+	at org.gradle.internal.operations.DefaultBuildOperationRunner$CallableBuildOperationWorker.execute(DefaultBuildOperationRunner.java:199)
+	at org.gradle.internal.operations.DefaultBuildOperationRunner$2.execute(DefaultBuildOperationRunner.java:66)
+	at org.gradle.internal.operations.DefaultBuildOperationRunner$2.execute(DefaultBuildOperationRunner.java:59)
+	at org.gradle.internal.operations.DefaultBuildOperationRunner.execute(DefaultBuildOperationRunner.java:157)
+	at org.gradle.internal.operations.DefaultBuildOperationRunner.execute(DefaultBuildOperationRunner.java:59)
+	at org.gradle.internal.operations.DefaultBuildOperationRunner.call(DefaultBuildOperationRunner.java:53)
+	at org.gradle.internal.operations.DefaultBuildOperationExecutor.call(DefaultBuildOperationExecutor.java:73)
+	at org.gradle.api.internal.tasks.execution.EventFiringTaskExecuter.execute(EventFiringTaskExecuter.java:52)
+	at org.gradle.execution.plan.LocalTaskNodeExecutor.execute(LocalTaskNodeExecutor.java:69)
+	at org.gradle.execution.taskgraph.DefaultTaskExecutionGraph$InvokeNodeExecutorsAction.execute(DefaultTaskExecutionGraph.java:327)
+	at org.gradle.execution.taskgraph.DefaultTaskExecutionGraph$InvokeNodeExecutorsAction.execute(DefaultTaskExecutionGraph.java:314)
+	at org.gradle.execution.taskgraph.DefaultTaskExecutionGraph$BuildOperationAwareExecutionAction.execute(DefaultTaskExecutionGraph.java:307)
+	at org.gradle.execution.taskgraph.DefaultTaskExecutionGraph$BuildOperationAwareExecutionAction.execute(DefaultTaskExecutionGraph.java:293)
+	at org.gradle.execution.plan.DefaultPlanExecutor$ExecutorWorker.execute(DefaultPlanExecutor.java:417)
+	at org.gradle.execution.plan.DefaultPlanExecutor$ExecutorWorker.run(DefaultPlanExecutor.java:339)
+	at org.gradle.internal.concurrent.ExecutorPolicy$CatchAndRecordFailures.onExecute(ExecutorPolicy.java:64)
+	at org.gradle.internal.concurrent.ManagedExecutorImpl$1.run(ManagedExecutorImpl.java:48)
 
 ## 关键错误行
+206:/home/runner/work/tv-build/tv-build/tvboxos-src/app/src/main/java/com/github/tvbox/osc/ui/fragment/PlayFragment.java:1547: error: cannot find symbol
+220:FAILURE: Build failed with an exception.
+230:* Exception is:
+231:org.gradle.api.tasks.TaskExecutionException: Execution failed for task ':app:compilePython64ReleaseJavaWithJavac'.
+241:	at org.gradle.api.internal.tasks.execution.CatchExceptionTaskExecuter.execute(CatchExceptionTaskExecuter.java:36)
+263:Caused by: org.gradle.api.internal.tasks.compile.CompilationFailedException: Compilation failed; see the compiler error output for details.
+396:	at org.gradle.api.internal.tasks.execution.CatchExceptionTaskExecuter.execute(CatchExceptionTaskExecuter.java:36)
 
 ## 日志尾部 350 行
 ```
+Chaquopy: Installing for arm64-v8a
+Looking in indexes: https://pypi.org/simple, https://chaquo.com/pypi-7.0
+Collecting lxml
+  Using version 4.6.3 (newest version is 6.2.1, but Chaquopy prefers native wheels)
+  Downloading https://chaquo.com/pypi-7.0/lxml/lxml-4.6.3-0-cp38-cp38-android_21_arm64_v8a.whl (1.4MB)
+Collecting ujson
+  Using version 1.35 (newest version is 5.10.0, but Chaquopy prefers native wheels)
+  Downloading https://chaquo.com/pypi-7.0/ujson/ujson-1.35-4-cp38-cp38-android_21_arm64_v8a.whl
+Collecting pyquery==2.0.2
+  Downloading https://files.pythonhosted.org/packages/63/74/187449a465d4cbf008ffdebe3396d702ea34ee2d34d9c1d71d13e31a5dd7/pyquery-2.0.2-py3-none-any.whl
+Collecting requests
+  Downloading https://files.pythonhosted.org/packages/7c/e4/56027c4a6b4ae70ca9de302488c5ca95ad4a39e190093d6c1a8ace08341b/requests-2.32.4-py3-none-any.whl (64kB)
+Collecting jsonpath
+  Downloading https://files.pythonhosted.org/packages/cf/a1/693351acd0a9edca4de9153372a65e75398898ea7f8a5c722ab00f464929/jsonpath-0.82.2.tar.gz
+Collecting cachetools
+  Downloading https://files.pythonhosted.org/packages/72/76/20fa66124dbe6be5cafeb312ece67de6b61dd91a0247d1ea13db4ebb33c2/cachetools-5.5.2-py3-none-any.whl
+Collecting pycryptodome
+  Using version 3.9.4 (newest version is 3.24.1, but Chaquopy prefers native wheels)
+  Downloading https://chaquo.com/pypi-7.0/pycryptodome/pycryptodome-3.9.4-1-cp38-cp38-android_21_arm64_v8a.whl (1.1MB)
+Collecting beautifulsoup4
+  Downloading https://files.pythonhosted.org/packages/88/c6/92fcd42f1ba33e1184263f25bfabf3d27c383410470f169e4b8163bf9c17/beautifulsoup4-4.15.0-py3-none-any.whl (109kB)
+Collecting chaquopy-libxslt>=1.1.32 (from lxml)
+  Downloading https://chaquo.com/pypi-7.0/chaquopy-libxslt/chaquopy_libxslt-1.1.32-2-py3-none-android_21_arm64_v8a.whl (178kB)
+Collecting chaquopy-libxml2>=2.9.8 (from lxml)
+  Downloading https://chaquo.com/pypi-7.0/chaquopy-libxml2/chaquopy_libxml2-2.9.8-2-py3-none-android_21_arm64_v8a.whl (773kB)
+Collecting cssselect<=1.4.99,>=1.2.0 (from pyquery==2.0.2)
+  Downloading https://files.pythonhosted.org/packages/06/a9/2da08717a6862c48f1d61ef957a7bba171e7eefa6c0aa0ceb96a140c2a6b/cssselect-1.2.0-py2.py3-none-any.whl
+Collecting idna<4,>=2.5 (from requests)
+  Downloading https://files.pythonhosted.org/packages/d2/23/408243171aa9aaba178d3e2559159c24c1171a641aa83b67bdd3394ead8e/idna-3.15-py3-none-any.whl (72kB)
+Collecting certifi>=2017.4.17 (from requests)
+  Downloading https://files.pythonhosted.org/packages/6d/39/5eec3296860b94ac20bb8ed807725b88f6adfab3f343df592afd975f5f86/certifi-2026.11.20-py3-none-any.whl (127kB)
+Collecting charset_normalizer<4,>=2 (from requests)
+  Downloading https://files.pythonhosted.org/packages/d2/0d/07ab8eb9b7015274353eac2add4067bde1ab1b51912bbae505392905eedd/charset_normalizer-3.5.3-py3-none-any.whl (68kB)
+Collecting urllib3<3,>=1.21.1 (from requests)
+  Downloading https://files.pythonhosted.org/packages/ce/d9/5f4c13cecde62396b0d3fe530a50ccea91e7dfc1ccf0e09c228841bb5ba8/urllib3-2.2.3-py3-none-any.whl (126kB)
+Collecting soupsieve>=1.6.1 (from beautifulsoup4)
+  Downloading https://files.pythonhosted.org/packages/e7/9c/0e6afc12c269578be5c0c1c9f4b49a8d32770a080260c333ac04cc1c832d/soupsieve-2.7-py3-none-any.whl
+Collecting typing-extensions>=4.0.0 (from beautifulsoup4)
+  Downloading https://files.pythonhosted.org/packages/8b/54/b1ae86c0973cc6f0210b53d508ca3641fb6d0c56823f288d108bc7ab3cc8/typing_extensions-4.13.2-py3-none-any.whl (45kB)
+Building wheels for collected packages: jsonpath
+  Building wheel for jsonpath (setup.py): started
+  Building wheel for jsonpath (setup.py): finished with status 'done'
+  Created wheel for jsonpath: filename=jsonpath-0.82.2-cp39-none-any.whl size=5619 sha256=519d86036a783da7c4bc1916b5ae483ab65f93c59250c61ece2bb54e154f0b64
+  Stored in directory: /home/runner/.cache/chaquopy/pip/wheels/1a/7d/6e/393bb72381be6c5fef79020aabdcf87de53b1ed57e5ec8b9d5
+Successfully built jsonpath
+Installing collected packages: chaquopy-libxml2, chaquopy-libxslt, lxml, ujson, cssselect, pyquery, idna, certifi, charset-normalizer, urllib3, requests, jsonpath, cachetools, pycryptodome, soupsieve, typing-extensions, beautifulsoup4
+Successfully installed beautifulsoup4-4.15.0 cachetools-5.5.2 certifi-2026.11.20 chaquopy-libxml2-2.9.8 chaquopy-libxslt-1.1.32 charset-normalizer-3.5.3 cssselect-1.2.0 idna-3.15 jsonpath-0.82.2 lxml-4.6.3 pycryptodome-3.9.4 pyquery-2.0.2 requests-2.32.4 soupsieve-2.7 typing-extensions-4.13.2 ujson-1.35 urllib3-2.2.3
+Warning: Failed to compile to .pyc format: buildPython version 3.9.25 is incompatible. See https://chaquo.com/chaquopy/doc/current/android.html#android-bytecode.
+
+> Task :pyramid:mergePython64ReleasePythonSources
+Warning: Failed to compile to .pyc format: buildPython version 3.9.25 is incompatible. See https://chaquo.com/chaquopy/doc/current/android.html#android-bytecode.
+
+> Task :pyramid:generatePython64ReleasePythonProxies
+> Task :pyramid:generatePython64ReleaseResValues FROM-CACHE
+> Task :pyramid:generatePython64ReleaseResources UP-TO-DATE
+> Task :pyramid:packagePython64ReleaseResources FROM-CACHE
+> Task :pyramid:parsePython64ReleaseLocalResources FROM-CACHE
+> Task :pyramid:processPython64ReleaseManifest FROM-CACHE
+> Task :pyramid:generatePython64ReleaseRFile FROM-CACHE
+> Task :pyramid:javaPreCompilePython64Release FROM-CACHE
+> Task :pyramid:compilePython64ReleaseJavaWithJavac FROM-CACHE
+> Task :pyramid:mergePython64ReleaseGeneratedProguardFiles
+> Task :pyramid:exportPython64ReleaseConsumerProguardFiles FROM-CACHE
+> Task :app:compilePython64ReleaseAidl NO-SOURCE
+> Task :player:packageReleaseRenderscript NO-SOURCE
+> Task :pyramid:packagePython64ReleaseRenderscript NO-SOURCE
+> Task :quickjs:packageReleaseRenderscript NO-SOURCE
+> Task :app:compilePython64ReleaseRenderscript NO-SOURCE
+> Task :app:generatePython64ReleaseBuildConfig
+> Task :app:javaPreCompilePython64Release FROM-CACHE
+> Task :player:writeReleaseAarMetadata
+> Task :pyramid:writePython64ReleaseAarMetadata
+> Task :quickjs:writeReleaseAarMetadata
+> Task :app:generatePython64ReleaseResValues FROM-CACHE
+> Task :app:generatePython64ReleaseResources UP-TO-DATE
+> Task :app:checkPython64ReleaseAarMetadata
+> Task :app:mergePython64ReleaseResources FROM-CACHE
+> Task :app:mapPython64ReleaseSourceSetPaths
+> Task :app:createPython64ReleaseCompatibleScreenManifests
+> Task :app:extractDeepLinksPython64Release FROM-CACHE
+> Task :player:extractDeepLinksRelease FROM-CACHE
+> Task :pyramid:extractDeepLinksPython64Release FROM-CACHE
+> Task :quickjs:extractDeepLinksRelease FROM-CACHE
+
+> Task :app:processPython64ReleaseMainManifest
+[org.chromium.net:cronet-embedded:101.4951.41] /home/runner/.gradle/caches/transforms-3/afb769089853f9fe157a8408a42d871b/transformed/jetified-cronet-embedded-101.4951.41/AndroidManifest.xml Warning:
+	Namespace 'org.chromium.net' used in: org.chromium.net:cronet-embedded:101.4951.41, org.chromium.net:cronet-common:101.4951.41, org.chromium.net:cronet-api:101.4951.41.
+[:quickjs] /home/runner/work/tv-build/tv-build/tvboxos-src/quickjs/build/intermediates/merged_manifest/release/AndroidManifest.xml Warning:
+	Namespace 'com.whl.quickjs.android' used in: :quickjs, wang.harlon.quickjs:wrapper-android:2.1.0.
+
+> Task :app:processPython64ReleaseManifest
+> Task :player:compileReleaseLibraryResources FROM-CACHE
+> Task :pyramid:compilePython64ReleaseLibraryResources FROM-CACHE
+> Task :quickjs:compileReleaseLibraryResources FROM-CACHE
+> Task :app:processPython64ReleaseManifestForPackage
+> Task :player:bundleLibCompileToJarRelease
+> Task :pyramid:bundleLibCompileToJarPython64Release
+> Task :quickjs:bundleLibCompileToJarRelease
+> Task :app:processPython64ReleaseJavaRes NO-SOURCE
+> Task :player:processReleaseJavaRes NO-SOURCE
+> Task :player:bundleLibResRelease NO-SOURCE
+> Task :pyramid:processPython64ReleaseJavaRes NO-SOURCE
+> Task :pyramid:bundleLibResPython64Release NO-SOURCE
+> Task :quickjs:processReleaseJavaRes NO-SOURCE
+> Task :quickjs:bundleLibResRelease NO-SOURCE
+> Task :player:bundleLibRuntimeToJarRelease
+> Task :pyramid:bundleLibRuntimeToJarPython64Release
+> Task :quickjs:bundleLibRuntimeToJarRelease
+> Task :app:mergePython64ReleaseShaders FROM-CACHE
+> Task :app:compilePython64ReleaseShaders NO-SOURCE
+> Task :app:generatePython64ReleaseAssets UP-TO-DATE
+> Task :player:mergeReleaseShaders FROM-CACHE
+> Task :player:compileReleaseShaders NO-SOURCE
+> Task :player:generateReleaseAssets UP-TO-DATE
+> Task :player:packageReleaseAssets FROM-CACHE
+> Task :pyramid:mergePython64ReleaseShaders FROM-CACHE
+> Task :pyramid:compilePython64ReleaseShaders NO-SOURCE
+> Task :pyramid:generatePython64ReleaseAssets UP-TO-DATE
+> Task :pyramid:generatePython64ReleasePythonAppAssets
+> Task :pyramid:generatePython64ReleasePythonLicenseAssets
+> Task :pyramid:generatePython64ReleasePythonMiscAssets
+> Task :app:processPython64ReleaseResources
+> Task :pyramid:generatePython64ReleasePythonRequirementsAssets
+
+> Task :app:compilePython64ReleaseJavaWithJavac
+Note: [1] Wrote GeneratedAppGlideModule with: []
+/home/runner/work/tv-build/tv-build/tvboxos-src/app/src/main/java/com/github/tvbox/osc/ui/fragment/PlayFragment.java:1547: error: cannot find symbol
+                    && isInMultiWindowMode();
+                       ^
+  symbol:   method isInMultiWindowMode()
+  location: class PlayFragment
+Note: Some input files use or override a deprecated API.
+Note: Recompile with -Xlint:deprecation for details.
+Note: Some input files use unchecked or unsafe operations.
+Note: Recompile with -Xlint:unchecked for details.
+1 error
+
+> Task :app:compilePython64ReleaseJavaWithJavac FAILED
+gradle/actions: Writing build results to /home/runner/work/_temp/.gradle-actions/build-results/__run_4-1796060935483.json
+
+FAILURE: Build failed with an exception.
+
+* What went wrong:
+Execution failed for task ':app:compilePython64ReleaseJavaWithJavac'.
+> Compilation failed; see the compiler error output for details.
+
+* Try:
+> Run with --info or --debug option to get more log output.
+> Run with --scan to get full insights.
+
+* Exception is:
+org.gradle.api.tasks.TaskExecutionException: Execution failed for task ':app:compilePython64ReleaseJavaWithJavac'.
+	at org.gradle.api.internal.tasks.execution.ExecuteActionsTaskExecuter.lambda$executeIfValid$1(ExecuteActionsTaskExecuter.java:142)
+	at org.gradle.internal.Try$Failure.ifSuccessfulOrElse(Try.java:282)
+	at org.gradle.api.internal.tasks.execution.ExecuteActionsTaskExecuter.executeIfValid(ExecuteActionsTaskExecuter.java:140)
+	at org.gradle.api.internal.tasks.execution.ExecuteActionsTaskExecuter.execute(ExecuteActionsTaskExecuter.java:128)
+	at org.gradle.api.internal.tasks.execution.CleanupStaleOutputsExecuter.execute(CleanupStaleOutputsExecuter.java:77)
+	at org.gradle.api.internal.tasks.execution.FinalizePropertiesTaskExecuter.execute(FinalizePropertiesTaskExecuter.java:46)
+	at org.gradle.api.internal.tasks.execution.ResolveTaskExecutionModeExecuter.execute(ResolveTaskExecutionModeExecuter.java:51)
+	at org.gradle.api.internal.tasks.execution.SkipTaskWithNoActionsExecuter.execute(SkipTaskWithNoActionsExecuter.java:57)
+	at org.gradle.api.internal.tasks.execution.SkipOnlyIfTaskExecuter.execute(SkipOnlyIfTaskExecuter.java:56)
+	at org.gradle.api.internal.tasks.execution.CatchExceptionTaskExecuter.execute(CatchExceptionTaskExecuter.java:36)
+	at org.gradle.api.internal.tasks.execution.EventFiringTaskExecuter$1.executeTask(EventFiringTaskExecuter.java:77)
+	at org.gradle.api.internal.tasks.execution.EventFiringTaskExecuter$1.call(EventFiringTaskExecuter.java:55)
+	at org.gradle.api.internal.tasks.execution.EventFiringTaskExecuter$1.call(EventFiringTaskExecuter.java:52)
+	at org.gradle.internal.operations.DefaultBuildOperationRunner$CallableBuildOperationWorker.execute(DefaultBuildOperationRunner.java:204)
+	at org.gradle.internal.operations.DefaultBuildOperationRunner$CallableBuildOperationWorker.execute(DefaultBuildOperationRunner.java:199)
+	at org.gradle.internal.operations.DefaultBuildOperationRunner$2.execute(DefaultBuildOperationRunner.java:66)
+	at org.gradle.internal.operations.DefaultBuildOperationRunner$2.execute(DefaultBuildOperationRunner.java:59)
+	at org.gradle.internal.operations.DefaultBuildOperationRunner.execute(DefaultBuildOperationRunner.java:157)
+	at org.gradle.internal.operations.DefaultBuildOperationRunner.execute(DefaultBuildOperationRunner.java:59)
+	at org.gradle.internal.operations.DefaultBuildOperationRunner.call(DefaultBuildOperationRunner.java:53)
+	at org.gradle.internal.operations.DefaultBuildOperationExecutor.call(DefaultBuildOperationExecutor.java:73)
+	at org.gradle.api.internal.tasks.execution.EventFiringTaskExecuter.execute(EventFiringTaskExecuter.java:52)
+	at org.gradle.execution.plan.LocalTaskNodeExecutor.execute(LocalTaskNodeExecutor.java:69)
+	at org.gradle.execution.taskgraph.DefaultTaskExecutionGraph$InvokeNodeExecutorsAction.execute(DefaultTaskExecutionGraph.java:327)
+	at org.gradle.execution.taskgraph.DefaultTaskExecutionGraph$InvokeNodeExecutorsAction.execute(DefaultTaskExecutionGraph.java:314)
+	at org.gradle.execution.taskgraph.DefaultTaskExecutionGraph$BuildOperationAwareExecutionAction.execute(DefaultTaskExecutionGraph.java:307)
+	at org.gradle.execution.taskgraph.DefaultTaskExecutionGraph$BuildOperationAwareExecutionAction.execute(DefaultTaskExecutionGraph.java:293)
+	at org.gradle.execution.plan.DefaultPlanExecutor$ExecutorWorker.execute(DefaultPlanExecutor.java:417)
+	at org.gradle.execution.plan.DefaultPlanExecutor$ExecutorWorker.run(DefaultPlanExecutor.java:339)
+	at org.gradle.internal.concurrent.ExecutorPolicy$CatchAndRecordFailures.onExecute(ExecutorPolicy.java:64)
+	at org.gradle.internal.concurrent.ManagedExecutorImpl$1.run(ManagedExecutorImpl.java:48)
+Caused by: org.gradle.api.internal.tasks.compile.CompilationFailedException: Compilation failed; see the compiler error output for details.
+	at org.gradle.api.internal.tasks.compile.JdkJavaCompiler.execute(JdkJavaCompiler.java:56)
+	at org.gradle.api.internal.tasks.compile.JdkJavaCompiler.execute(JdkJavaCompiler.java:39)
+	at org.gradle.api.internal.tasks.compile.NormalizingJavaCompiler.delegateAndHandleErrors(NormalizingJavaCompiler.java:97)
+	at org.gradle.api.internal.tasks.compile.NormalizingJavaCompiler.execute(NormalizingJavaCompiler.java:51)
+	at org.gradle.api.internal.tasks.compile.NormalizingJavaCompiler.execute(NormalizingJavaCompiler.java:37)
+	at org.gradle.api.internal.tasks.compile.AnnotationProcessorDiscoveringCompiler.execute(AnnotationProcessorDiscoveringCompiler.java:51)
+	at org.gradle.api.internal.tasks.compile.AnnotationProcessorDiscoveringCompiler.execute(AnnotationProcessorDiscoveringCompiler.java:37)
+	at org.gradle.api.internal.tasks.compile.ModuleApplicationNameWritingCompiler.execute(ModuleApplicationNameWritingCompiler.java:46)
+	at org.gradle.api.internal.tasks.compile.ModuleApplicationNameWritingCompiler.execute(ModuleApplicationNameWritingCompiler.java:36)
+	at org.gradle.jvm.toolchain.internal.DefaultToolchainJavaCompiler.execute(DefaultToolchainJavaCompiler.java:57)
+	at org.gradle.api.tasks.compile.JavaCompile.lambda$createToolchainCompiler$1(JavaCompile.java:232)
+	at org.gradle.api.internal.tasks.compile.CleaningJavaCompiler.execute(CleaningJavaCompiler.java:53)
+	at org.gradle.api.internal.tasks.compile.incremental.IncrementalCompilerFactory.lambda$createRebuildAllCompiler$0(IncrementalCompilerFactory.java:52)
+	at org.gradle.api.internal.tasks.compile.incremental.SelectiveCompiler.execute(SelectiveCompiler.java:67)
+	at org.gradle.api.internal.tasks.compile.incremental.SelectiveCompiler.execute(SelectiveCompiler.java:41)
+	at org.gradle.api.internal.tasks.compile.incremental.IncrementalResultStoringCompiler.execute(IncrementalResultStoringCompiler.java:66)
+	at org.gradle.api.internal.tasks.compile.incremental.IncrementalResultStoringCompiler.execute(IncrementalResultStoringCompiler.java:52)
+	at org.gradle.api.internal.tasks.compile.CompileJavaBuildOperationReportingCompiler$2.call(CompileJavaBuildOperationReportingCompiler.java:59)
+	at org.gradle.api.internal.tasks.compile.CompileJavaBuildOperationReportingCompiler$2.call(CompileJavaBuildOperationReportingCompiler.java:51)
+	at org.gradle.internal.operations.DefaultBuildOperationRunner$CallableBuildOperationWorker.execute(DefaultBuildOperationRunner.java:204)
+	at org.gradle.internal.operations.DefaultBuildOperationRunner$CallableBuildOperationWorker.execute(DefaultBuildOperationRunner.java:199)
+	at org.gradle.internal.operations.DefaultBuildOperationRunner$2.execute(DefaultBuildOperationRunner.java:66)
+	at org.gradle.internal.operations.DefaultBuildOperationRunner$2.execute(DefaultBuildOperationRunner.java:59)
+	at org.gradle.internal.operations.DefaultBuildOperationRunner.execute(DefaultBuildOperationRunner.java:157)
+	at org.gradle.internal.operations.DefaultBuildOperationRunner.execute(DefaultBuildOperationRunner.java:59)
+	at org.gradle.internal.operations.DefaultBuildOperationRunner.call(DefaultBuildOperationRunner.java:53)
+	at org.gradle.internal.operations.DefaultBuildOperationExecutor.call(DefaultBuildOperationExecutor.java:73)
+	at org.gradle.api.internal.tasks.compile.CompileJavaBuildOperationReportingCompiler.execute(CompileJavaBuildOperationReportingCompiler.java:51)
+	at org.gradle.api.tasks.compile.JavaCompile.performCompilation(JavaCompile.java:279)
+	at org.gradle.api.tasks.compile.JavaCompile.performIncrementalCompilation(JavaCompile.java:165)
+	at org.gradle.api.tasks.compile.JavaCompile.compile(JavaCompile.java:146)
+	at java.base/jdk.internal.reflect.NativeMethodAccessorImpl.invoke0(Native Method)
+	at java.base/jdk.internal.reflect.NativeMethodAccessorImpl.invoke(NativeMethodAccessorImpl.java:77)
+	at java.base/jdk.internal.reflect.DelegatingMethodAccessorImpl.invoke(DelegatingMethodAccessorImpl.java:43)
+	at org.gradle.internal.reflect.JavaMethod.invoke(JavaMethod.java:125)
+	at org.gradle.api.internal.project.taskfactory.IncrementalInputsTaskAction.doExecute(IncrementalInputsTaskAction.java:32)
+	at org.gradle.api.internal.project.taskfactory.StandardTaskAction.execute(StandardTaskAction.java:51)
+	at org.gradle.api.internal.project.taskfactory.AbstractIncrementalTaskAction.execute(AbstractIncrementalTaskAction.java:25)
+	at org.gradle.api.internal.project.taskfactory.StandardTaskAction.execute(StandardTaskAction.java:29)
+	at org.gradle.api.internal.tasks.execution.TaskExecution$3.run(TaskExecution.java:236)
+	at org.gradle.internal.operations.DefaultBuildOperationRunner$1.execute(DefaultBuildOperationRunner.java:29)
+	at org.gradle.internal.operations.DefaultBuildOperationRunner$1.execute(DefaultBuildOperationRunner.java:26)
+	at org.gradle.internal.operations.DefaultBuildOperationRunner$2.execute(DefaultBuildOperationRunner.java:66)
+	at org.gradle.internal.operations.DefaultBuildOperationRunner$2.execute(DefaultBuildOperationRunner.java:59)
+	at org.gradle.internal.operations.DefaultBuildOperationRunner.execute(DefaultBuildOperationRunner.java:157)
+	at org.gradle.internal.operations.DefaultBuildOperationRunner.execute(DefaultBuildOperationRunner.java:59)
+	at org.gradle.internal.operations.DefaultBuildOperationRunner.run(DefaultBuildOperationRunner.java:47)
+	at org.gradle.internal.operations.DefaultBuildOperationExecutor.run(DefaultBuildOperationExecutor.java:68)
+	at org.gradle.api.internal.tasks.execution.TaskExecution.executeAction(TaskExecution.java:221)
+	at org.gradle.api.internal.tasks.execution.TaskExecution.executeActions(TaskExecution.java:204)
+	at org.gradle.api.internal.tasks.execution.TaskExecution.executeWithPreviousOutputFiles(TaskExecution.java:187)
+	at org.gradle.api.internal.tasks.execution.TaskExecution.execute(TaskExecution.java:165)
+	at org.gradle.internal.execution.steps.ExecuteStep.executeInternal(ExecuteStep.java:89)
+	at org.gradle.internal.execution.steps.ExecuteStep.access$000(ExecuteStep.java:40)
+	at org.gradle.internal.execution.steps.ExecuteStep$1.call(ExecuteStep.java:53)
+	at org.gradle.internal.execution.steps.ExecuteStep$1.call(ExecuteStep.java:50)
+	at org.gradle.internal.operations.DefaultBuildOperationRunner$CallableBuildOperationWorker.execute(DefaultBuildOperationRunner.java:204)
+	at org.gradle.internal.operations.DefaultBuildOperationRunner$CallableBuildOperationWorker.execute(DefaultBuildOperationRunner.java:199)
+	at org.gradle.internal.operations.DefaultBuildOperationRunner$2.execute(DefaultBuildOperationRunner.java:66)
+	at org.gradle.internal.operations.DefaultBuildOperationRunner$2.execute(DefaultBuildOperationRunner.java:59)
+	at org.gradle.internal.operations.DefaultBuildOperationRunner.execute(DefaultBuildOperationRunner.java:157)
+	at org.gradle.internal.operations.DefaultBuildOperationRunner.execute(DefaultBuildOperationRunner.java:59)
+	at org.gradle.internal.operations.DefaultBuildOperationRunner.call(DefaultBuildOperationRunner.java:53)
+	at org.gradle.internal.operations.DefaultBuildOperationExecutor.call(DefaultBuildOperationExecutor.java:73)
+	at org.gradle.internal.execution.steps.ExecuteStep.execute(ExecuteStep.java:50)
+	at org.gradle.internal.execution.steps.ExecuteStep.execute(ExecuteStep.java:40)
+	at org.gradle.internal.execution.steps.RemovePreviousOutputsStep.execute(RemovePreviousOutputsStep.java:68)
+	at org.gradle.internal.execution.steps.RemovePreviousOutputsStep.execute(RemovePreviousOutputsStep.java:38)
+	at org.gradle.internal.execution.steps.CancelExecutionStep.execute(CancelExecutionStep.java:41)
+	at org.gradle.internal.execution.steps.TimeoutStep.executeWithoutTimeout(TimeoutStep.java:74)
+	at org.gradle.internal.execution.steps.TimeoutStep.execute(TimeoutStep.java:55)
+	at org.gradle.internal.execution.steps.CreateOutputsStep.execute(CreateOutputsStep.java:51)
+	at org.gradle.internal.execution.steps.CreateOutputsStep.execute(CreateOutputsStep.java:29)
+	at org.gradle.internal.execution.steps.CaptureStateAfterExecutionStep.executeDelegateBroadcastingChanges(CaptureStateAfterExecutionStep.java:124)
+	at org.gradle.internal.execution.steps.CaptureStateAfterExecutionStep.execute(CaptureStateAfterExecutionStep.java:80)
+	at org.gradle.internal.execution.steps.CaptureStateAfterExecutionStep.execute(CaptureStateAfterExecutionStep.java:58)
+	at org.gradle.internal.execution.steps.ResolveInputChangesStep.execute(ResolveInputChangesStep.java:48)
+	at org.gradle.internal.execution.steps.ResolveInputChangesStep.execute(ResolveInputChangesStep.java:36)
+	at org.gradle.internal.execution.steps.BuildCacheStep.executeWithoutCache(BuildCacheStep.java:181)
+	at org.gradle.internal.execution.steps.BuildCacheStep.executeAndStoreInCache(BuildCacheStep.java:154)
+	at org.gradle.internal.execution.steps.BuildCacheStep.lambda$executeWithCache$4(BuildCacheStep.java:121)
+	at org.gradle.internal.execution.steps.BuildCacheStep.lambda$executeWithCache$5(BuildCacheStep.java:121)
+	at org.gradle.internal.Try$Success.map(Try.java:164)
+	at org.gradle.internal.execution.steps.BuildCacheStep.executeWithCache(BuildCacheStep.java:81)
+	at org.gradle.internal.execution.steps.BuildCacheStep.lambda$execute$0(BuildCacheStep.java:70)
+	at org.gradle.internal.Either$Left.fold(Either.java:115)
+	at org.gradle.internal.execution.caching.CachingState.fold(CachingState.java:59)
+	at org.gradle.internal.execution.steps.BuildCacheStep.execute(BuildCacheStep.java:69)
+	at org.gradle.internal.execution.steps.BuildCacheStep.execute(BuildCacheStep.java:47)
+	at org.gradle.internal.execution.steps.StoreExecutionStateStep.execute(StoreExecutionStateStep.java:36)
+	at org.gradle.internal.execution.steps.StoreExecutionStateStep.execute(StoreExecutionStateStep.java:25)
+	at org.gradle.internal.execution.steps.RecordOutputsStep.execute(RecordOutputsStep.java:36)
+	at org.gradle.internal.execution.steps.RecordOutputsStep.execute(RecordOutputsStep.java:22)
+	at org.gradle.internal.execution.steps.SkipUpToDateStep.executeBecause(SkipUpToDateStep.java:110)
+	at org.gradle.internal.execution.steps.SkipUpToDateStep.lambda$execute$2(SkipUpToDateStep.java:56)
+	at org.gradle.internal.execution.steps.SkipUpToDateStep.execute(SkipUpToDateStep.java:56)
+	at org.gradle.internal.execution.steps.SkipUpToDateStep.execute(SkipUpToDateStep.java:38)
+	at org.gradle.internal.execution.steps.ResolveChangesStep.execute(ResolveChangesStep.java:73)
+	at org.gradle.internal.execution.steps.ResolveChangesStep.execute(ResolveChangesStep.java:44)
+	at org.gradle.internal.execution.steps.legacy.MarkSnapshottingInputsFinishedStep.execute(MarkSnapshottingInputsFinishedStep.java:37)
+	at org.gradle.internal.execution.steps.legacy.MarkSnapshottingInputsFinishedStep.execute(MarkSnapshottingInputsFinishedStep.java:27)
+	at org.gradle.internal.execution.steps.ResolveCachingStateStep.execute(ResolveCachingStateStep.java:89)
+	at org.gradle.internal.execution.steps.ResolveCachingStateStep.execute(ResolveCachingStateStep.java:50)
+	at org.gradle.internal.execution.steps.ValidateStep.execute(ValidateStep.java:114)
+	at org.gradle.internal.execution.steps.ValidateStep.execute(ValidateStep.java:57)
+	at org.gradle.internal.execution.steps.CaptureStateBeforeExecutionStep.execute(CaptureStateBeforeExecutionStep.java:76)
+	at org.gradle.internal.execution.steps.CaptureStateBeforeExecutionStep.execute(CaptureStateBeforeExecutionStep.java:50)
+	at org.gradle.internal.execution.steps.SkipEmptyWorkStep.executeWithNoEmptySources(SkipEmptyWorkStep.java:254)
+	at org.gradle.internal.execution.steps.SkipEmptyWorkStep.executeWithNoEmptySources(SkipEmptyWorkStep.java:209)
+	at org.gradle.internal.execution.steps.SkipEmptyWorkStep.execute(SkipEmptyWorkStep.java:88)
+	at org.gradle.internal.execution.steps.SkipEmptyWorkStep.execute(SkipEmptyWorkStep.java:56)
+	at org.gradle.internal.execution.steps.RemoveUntrackedExecutionStateStep.execute(RemoveUntrackedExecutionStateStep.java:32)
+	at org.gradle.internal.execution.steps.RemoveUntrackedExecutionStateStep.execute(RemoveUntrackedExecutionStateStep.java:21)
+	at org.gradle.internal.execution.steps.legacy.MarkSnapshottingInputsStartedStep.execute(MarkSnapshottingInputsStartedStep.java:38)
+	at org.gradle.internal.execution.steps.LoadPreviousExecutionStateStep.execute(LoadPreviousExecutionStateStep.java:43)
+	at org.gradle.internal.execution.steps.LoadPreviousExecutionStateStep.execute(LoadPreviousExecutionStateStep.java:31)
+	at org.gradle.internal.execution.steps.AssignWorkspaceStep.lambda$execute$0(AssignWorkspaceStep.java:40)
+	at org.gradle.api.internal.tasks.execution.TaskExecution$4.withWorkspace(TaskExecution.java:281)
+	at org.gradle.internal.execution.steps.AssignWorkspaceStep.execute(AssignWorkspaceStep.java:40)
+	at org.gradle.internal.execution.steps.AssignWorkspaceStep.execute(AssignWorkspaceStep.java:30)
+	at org.gradle.internal.execution.steps.IdentityCacheStep.execute(IdentityCacheStep.java:37)
+	at org.gradle.internal.execution.steps.IdentityCacheStep.execute(IdentityCacheStep.java:27)
+	at org.gradle.internal.execution.steps.IdentifyStep.execute(IdentifyStep.java:44)
+	at org.gradle.internal.execution.steps.IdentifyStep.execute(IdentifyStep.java:33)
+	at org.gradle.internal.execution.impl.DefaultExecutionEngine$1.execute(DefaultExecutionEngine.java:76)
+	at org.gradle.api.internal.tasks.execution.ExecuteActionsTaskExecuter.executeIfValid(ExecuteActionsTaskExecuter.java:139)
+	at org.gradle.api.internal.tasks.execution.ExecuteActionsTaskExecuter.execute(ExecuteActionsTaskExecuter.java:128)
+	at org.gradle.api.internal.tasks.execution.CleanupStaleOutputsExecuter.execute(CleanupStaleOutputsExecuter.java:77)
+	at org.gradle.api.internal.tasks.execution.FinalizePropertiesTaskExecuter.execute(FinalizePropertiesTaskExecuter.java:46)
+	at org.gradle.api.internal.tasks.execution.ResolveTaskExecutionModeExecuter.execute(ResolveTaskExecutionModeExecuter.java:51)
+	at org.gradle.api.internal.tasks.execution.SkipTaskWithNoActionsExecuter.execute(SkipTaskWithNoActionsExecuter.java:57)
+	at org.gradle.api.internal.tasks.execution.SkipOnlyIfTaskExecuter.execute(SkipOnlyIfTaskExecuter.java:56)
+	at org.gradle.api.internal.tasks.execution.CatchExceptionTaskExecuter.execute(CatchExceptionTaskExecuter.java:36)
+	at org.gradle.api.internal.tasks.execution.EventFiringTaskExecuter$1.executeTask(EventFiringTaskExecuter.java:77)
+	at org.gradle.api.internal.tasks.execution.EventFiringTaskExecuter$1.call(EventFiringTaskExecuter.java:55)
+	at org.gradle.api.internal.tasks.execution.EventFiringTaskExecuter$1.call(EventFiringTaskExecuter.java:52)
+	at org.gradle.internal.operations.DefaultBuildOperationRunner$CallableBuildOperationWorker.execute(DefaultBuildOperationRunner.java:204)
+	at org.gradle.internal.operations.DefaultBuildOperationRunner$CallableBuildOperationWorker.execute(DefaultBuildOperationRunner.java:199)
+	at org.gradle.internal.operations.DefaultBuildOperationRunner$2.execute(DefaultBuildOperationRunner.java:66)
+	at org.gradle.internal.operations.DefaultBuildOperationRunner$2.execute(DefaultBuildOperationRunner.java:59)
+	at org.gradle.internal.operations.DefaultBuildOperationRunner.execute(DefaultBuildOperationRunner.java:157)
+	at org.gradle.internal.operations.DefaultBuildOperationRunner.execute(DefaultBuildOperationRunner.java:59)
+	at org.gradle.internal.operations.DefaultBuildOperationRunner.call(DefaultBuildOperationRunner.java:53)
+	at org.gradle.internal.operations.DefaultBuildOperationExecutor.call(DefaultBuildOperationExecutor.java:73)
+	at org.gradle.api.internal.tasks.execution.EventFiringTaskExecuter.execute(EventFiringTaskExecuter.java:52)
+	at org.gradle.execution.plan.LocalTaskNodeExecutor.execute(LocalTaskNodeExecutor.java:69)
+	at org.gradle.execution.taskgraph.DefaultTaskExecutionGraph$InvokeNodeExecutorsAction.execute(DefaultTaskExecutionGraph.java:327)
+	at org.gradle.execution.taskgraph.DefaultTaskExecutionGraph$InvokeNodeExecutorsAction.execute(DefaultTaskExecutionGraph.java:314)
+	at org.gradle.execution.taskgraph.DefaultTaskExecutionGraph$BuildOperationAwareExecutionAction.execute(DefaultTaskExecutionGraph.java:307)
+	at org.gradle.execution.taskgraph.DefaultTaskExecutionGraph$BuildOperationAwareExecutionAction.execute(DefaultTaskExecutionGraph.java:293)
+	at org.gradle.execution.plan.DefaultPlanExecutor$ExecutorWorker.execute(DefaultPlanExecutor.java:417)
+	at org.gradle.execution.plan.DefaultPlanExecutor$ExecutorWorker.run(DefaultPlanExecutor.java:339)
+	at org.gradle.internal.concurrent.ExecutorPolicy$CatchAndRecordFailures.onExecute(ExecutorPolicy.java:64)
+	at org.gradle.internal.concurrent.ManagedExecutorImpl$1.run(ManagedExecutorImpl.java:48)
+
+
+* Get more help at https://help.gradle.org
+
+Deprecated Gradle features were used in this build, making it incompatible with Gradle 8.0.
+
+You can use '--warning-mode all' to show the individual deprecation warnings and determine if they come from your own scripts or plugins.
+
+See https://docs.gradle.org/7.5/userguide/command_line_interface.html#sec:command_line_warnings
+
+BUILD FAILED in 36s
+88 actionable tasks: 43 executed, 45 from cache
 ```
