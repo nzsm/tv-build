@@ -46,7 +46,7 @@ SRC = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else '.')
 DEF_URL = sys.argv[2] if len(sys.argv) > 2 else ''
 APP_NAME = (sys.argv[3] if len(sys.argv) > 3 else '').strip() or 'NZ'
 
-VER = 'VER-20261130-U96-D'   # 每改一次脚本必须同步这里（云端日志/排障只认它）
+VER = 'VER-20261130-U96-A'   # 每改一次脚本必须同步这里（云端日志/排障只认它）
 
 # ============ 可裁剪开关 ============
 # 2026-11-23 拆分：把"只提速、不改播放结果"和"改播放行为"分开，不再一把全关。
@@ -97,18 +97,18 @@ OPT_RENDER_FIX_IJK = True     # 22c IJK 按 SAR 折算显示宽（基线 IJK 裸
 OPT_APP_UPDATE = True         # 23 关于页「检查更新」：在线检测新版本 APK 并引导安装（手动触发，不弹窗打扰）
 OPT_DEFAULT_CONFIG = False      # 24 首启内置订阅地址（已关闭：APK 不写死订阅，首启空白手动填；函数保留，需要再开）
 OPT_NETWORK_UA = True          # 25 网络层：连接失败重试 + 订阅文本剥 BOM（UA 身份相关拆成下面两个独立开关）
-OPT_UA_INTERCEPTOR = True     # 25a 全局 OkHttp 空 UA 兜底拦截器（U95 关：空 UA 维持 okhttp/内核默认身份，不补浏览器）
+OPT_UA_INTERCEPTOR = False     # 25a 全局 OkHttp 空 UA 兜底拦截器（U95 关：空 UA 维持 okhttp/内核默认身份，不补浏览器）
 OPT_SUB_UA_BROWSER = True     # 25b 拉订阅配置 UA 换成浏览器身份（U95 关：保持基线 okhttp/3.15）
 OPT_TIMEOUT_TUNE = True        # 26 超时均衡：解析取地址 18s、起播兜底 22s；HTTP 建连 10s、读写 15s；不动播放器内部分片重试与下载链路
 OPT_EXO_UA_FALLBACK = True    # 27 Exo 播放侧空 UA 兜底浏览器身份（U95 关：保持 Exo 内核原生默认标识）
-OPT_PARSE_HARDENING = False    # 28 解析失败同线路自动换 json 解析器重试（U95 关：回到基线 autoRetry 换候选/切内核/换线路重试链）
+OPT_PARSE_HARDENING = True    # 28 解析失败同线路自动换 json 解析器重试（U95 关：回到基线 autoRetry 换候选/切内核/换线路重试链）
 # 内置更新信息（直接打包进 APP，不再依赖外部 update.json 清单）：主链接 + 备用链接两条，主链失败自动切备用。
 # 发新版时改这几项即可：
 #   UPDATE_VERSION_CODE 必须大于手机上当前安装包的 versionCode，否则提示「已是最新版本」；
 #   UPDATE_APK_URL / UPDATE_BACKUP_URL 换成新包直链，两条文件名保持一致；备用链留空则只走主链。
 UPDATE_VERSION_CODE = 103
 UPDATE_VERSION_NAME = '1.0.3'
-UPDATE_NOTE = '对照版D：剔除【解析失败自动换解析器重试】，其余三项（全局拦截器/订阅浏览器UA/Exo UA兜底）开启。'
+UPDATE_NOTE = '对照版A：剔除【全局OkHttp空UA拦截器】，其余三项（订阅浏览器UA/Exo UA兜底/解析加固）开启。'
 UPDATE_APK_URL = 'https://raw.githubusercontent.com/nzsm/tv-build/main/apk/TVBox_release-python64_20261128-0026.apk'
 UPDATE_BACKUP_URL = 'https://nzsm.github.io/tv-build/apk/TVBox_release-python64_20261128-0026.apk'
 LAYOUT = 'app/src/main/res/layout/player_vod_control_view.xml'
