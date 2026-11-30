@@ -17,6 +17,7 @@
   三 订阅：连接失败重试、文本剥 BOM；拉订阅 okhttp 优先，失败换浏览器 UA 只重试一次（不循环）
   四 默认值：DNS 关闭、去广告关闭（只改默认值，设置页开关保留，想开随时手动开）
   五 其他：下载（含下载目录切换）、搜索增强、内置在线更新（主备双链）
+  六 容错：切源后分类接口空/超时不再整排空白（白名单过滤空了回退全部，真没分类补一条「全部」）
 
 不动：播放内核、播放器实现、任何解码逻辑。
 """
@@ -51,7 +52,7 @@ SRC = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else '.')
 DEF_URL = sys.argv[2] if len(sys.argv) > 2 else ''
 APP_NAME = (sys.argv[3] if len(sys.argv) > 3 else '').strip() or 'NZ'
 
-VER = 'VER-20261201-U103'   # 每改一次脚本必须同步这里（云端日志/排障只认它）
+VER = 'VER-20261201-U105'   # 每改一次脚本必须同步这里（云端日志/排障只认它）
 
 # ============ 可裁剪开关 ============
 # 2026-11-23 拆分：把"只提速、不改播放结果"和"改播放行为"分开，不再一把全关。
@@ -112,8 +113,8 @@ OPT_PARSE_HARDENING = True    # 28 解析失败先在同线路换 json 解析器
 # 发新版时改这几项即可：
 #   UPDATE_VERSION_CODE 必须大于手机上当前安装包的 versionCode，否则提示「已是最新版本」；
 #   UPDATE_APK_URL / UPDATE_BACKUP_URL 换成新包直链，两条文件名保持一致；备用链留空则只走主链。
-UPDATE_VERSION_CODE = 103
-UPDATE_VERSION_NAME = '1.0.3'
+UPDATE_VERSION_CODE = 104
+UPDATE_VERSION_NAME = '1.0.4'
 UPDATE_NOTE = '起播提速：IJK 探测 1s、Exo 水位收紧、死线路 15s 换线；订阅 okhttp 优先失败换浏览器 UA 重试一次；DNS 与去广告默认关闭（设置里可手动开）。'
 UPDATE_APK_URL = 'https://raw.githubusercontent.com/nzsm/tv-build/main/apk/TVBox_release-python64_20261128-0026.apk'
 UPDATE_BACKUP_URL = 'https://nzsm.github.io/tv-build/apk/TVBox_release-python64_20261128-0026.apk'
@@ -3864,6 +3865,85 @@ def apply_spacing():
         log('行距收紧：已是目标值，跳过')
 
 
+def apply_sort_fallback():
+    """切源后首页「分类菜单栏」整排消失的兜底（U104）：
+    1) DefaultConfig.adjustSort：源在订阅里配了 categories 白名单、但过滤后一条不剩时，
+       退回该源返回的全部分类 —— 上游过滤完为空不回退，表现就是切到该源后分类排只剩「主页」或全空；
+    2) HomeActivity：源真的没返回任何分类时，补一条「全部」，保证菜单栏至少有一个格子；
+    3) 切源时清掉 skipNextUpdate，避免新源的分类结果被上一轮空态标记吞掉。
+    只兜底「一条都没有」的情况，源正常给了分类时行为完全不变。"""
+    L = chr(10)
+    # ① DefaultConfig.adjustSort 分类白名单过滤后为空 → 回退全部
+    p1 = jp('app/src/main/java/com/github/tvbox/osc/util/DefaultConfig.java')
+    t = read_text(p1)
+    if 'tk：按 categories 白名单过滤完一条不剩' in t:
+        log('   = 分类兜底（adjustSort）已存在，跳过')
+    else:
+        a = '            ArrayList<String> categories = sb.getCategories();'
+        if t.count(a) != 1:
+            fail('分类兜底锚点丢失：categories（命中 %d 次）' % t.count(a))
+        i = t.find(a)
+        e = t.find('            } else {', i)
+        if e < 0:
+            fail('分类兜底锚点丢失：categories 分支收尾')
+        ins = ('                // tk：按 categories 白名单过滤完一条不剩 → 退回该源返回的全部分类，' + L
+               + '                //     否则首页分类排会只剩「主页」，看着就像菜单栏不见了' + L
+               + '                if (data.isEmpty()) {' + L
+               + '                    for (MovieSort.SortData sortData : list) {' + L
+               + '                        if (sortData.filters == null)' + L
+               + '                            sortData.filters = new ArrayList<>();' + L
+               + '                        data.add(sortData);' + L
+               + '                    }' + L
+               + '                }' + L)
+        t = t[:e] + ins + t[e:]
+        write_text(p1, t)
+        log('   + 分类白名单过滤完为空时，回退该源全部分类')
+
+    # ② HomeActivity：一条分类都没有时补「全部」
+    p2 = jp('app/src/main/java/com/github/tvbox/osc/ui/activity/HomeActivity.java')
+    t = read_text(p2)
+    if 'tkEnsureSort' in t:
+        log('   = 分类兜底（tkEnsureSort）已存在，跳过')
+    else:
+        m = (
+            '    // tk：该源一条分类都没返回时，补一个「全部」格子，别让首页菜单栏变空' + L
+            + '    private void tkEnsureSort(java.util.List<com.github.tvbox.osc.bean.MovieSort.SortData> d) {' + L
+            + '        try {' + L
+            + '            if (d == null) return;' + L
+            + '            boolean tkHasReal = false;' + L
+            + '            for (com.github.tvbox.osc.bean.MovieSort.SortData s : d) {' + L
+            + '                if (s == null) continue;' + L
+            + '                if (!"my0".equals(s.id)) { tkHasReal = true; break; }' + L
+            + '            }' + L
+            + '            if (tkHasReal) return;' + L
+            + '            com.github.tvbox.osc.bean.MovieSort.SortData tkAll =' + L
+            + '                    new com.github.tvbox.osc.bean.MovieSort.SortData("", "全部");' + L
+            + '            tkAll.filters = new java.util.ArrayList<>();' + L
+            + '            d.add(tkAll);' + L
+            + '            Toast.makeText(this, "该源没返回分类，已按「全部」显示", Toast.LENGTH_LONG).show();' + L
+            + '        } catch (Throwable ignored) {' + L
+            + '        }' + L
+            + '    }' + L + L)
+        a = '    private boolean dataInitOk = false;'
+        if t.count(a) != 1:
+            fail('分类兜底锚点丢失：dataInitOk')
+        t = t.replace(a, m + a, 1)
+
+        a2 = '                updateSortData(newSortData);'
+        if t.count(a2) != 1:
+            fail('分类兜底锚点丢失：updateSortData（命中 %d 次）' % t.count(a2))
+        t = t.replace(a2, '                tkEnsureSort(newSortData);' + L + a2, 1)
+
+        a3 = ('        } else if (event.type == RefreshEvent.TYPE_HOME_SOURCE_CHANGE) {' + L
+              + '            refreshHome(false);')
+        if t.count(a3) != 1:
+            fail('分类兜底锚点丢失：HOME_SOURCE_CHANGE')
+        t = t.replace(a3, ('        } else if (event.type == RefreshEvent.TYPE_HOME_SOURCE_CHANGE) {' + L
+                          + '            skipNextUpdate = false; // tk：切源清掉上一轮空态标记，否则新源的分类结果会被吞一次' + L
+                          + '            refreshHome(false);'), 1)
+        write_text(p2, t)
+        log('   + 源无分类时补「全部」格子；切源清空态标记')
+
 def apply_search_source_fix():
     """「指定搜索源」：勾了就只搜勾的，一个都不勾就真的不搜（上游会回退成全部源）。"""
     L = chr(10)
@@ -6066,20 +6146,49 @@ def apply_split_keepalive():
            + '            mVideoView.pause();' + L
            + '        }' + L
            + '    }')
-    if 'tkSplitKeepPlaying' in pf:
-        log('PlayFragment 已改失焦不暂停，跳过')
-    elif old not in pf:
-        fail('PlayFragment.onPause 锚点丢失', 'apply_split_keepalive')
-    else:
-        new = ('    @Override' + L
-               + '    public void onPause() {' + L
-               + '        super.onPause();' + L
-               + '        // tkSplitKeepPlaying：分屏 / 来短信自动分屏 / 切到别的应用时不再暂停，' + L
-               + '        // 画面和声音继续。从播放页真正退出仍走 onDestroyView 释放，不影响「退出即停」。' + L
-               + '    }')
+    # 上一版是「整段删掉暂停」，结果是按 Home 回桌面后没画面却一直响（退后台不销毁、onDestroyView 不触发）。
+    # 现在只保留分屏保活，其余（回桌面/锁屏/切应用）一律暂停。
+    prev = ('    @Override' + L
+            + '    public void onPause() {' + L
+            + '        super.onPause();' + L
+            + '        // tkSplitKeepPlaying：分屏 / 来短信自动分屏 / 切到别的应用时不再暂停，' + L
+            + '        // 画面和声音继续。从播放页真正退出仍走 onDestroyView 释放，不影响「退出即停」。' + L
+            + '    }')
+    new = ('    @Override' + L
+           + '    public void onPause() {' + L
+           + '        super.onPause();' + L
+           + '        // tkBgPause：只有「分屏 / 多窗口」才继续播（来短信自动分屏、手动分屏都算）；' + L
+           + '        // 按 Home 回桌面、锁屏、切到别的应用一律暂停 —— 这几种情况 Activity 只退后台、' + L
+           + '        // 不销毁，onDestroyView 不会触发，不在这里暂停就是「桌面没画面却一直响」。' + L
+           + '        if (mVideoView == null) return;' + L
+           + '        boolean tkMulti = false;' + L
+           + '        try {' + L
+           + '            tkMulti = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N' + L
+           + '                    && isInMultiWindowMode();' + L
+           + '        } catch (Throwable ignored) {' + L
+           + '        }' + L
+           + '        if (tkMulti) return;' + L
+           + '        // 上游原本对「纯音频内容（只有音轨没有视频轨）」放过不暂停，' + L
+           + '        // 有些源只解析出音轨时会被误判成这类，表现同样是「没画面一直响」，这里一律暂停。' + L
+           + '        try {' + L
+           + '            mVideoView.pause();' + L
+           + '        } catch (Throwable ignored) {' + L
+           + '        }' + L
+           + '    }')
+    if 'tkBgPause' in pf:
+        log('PlayFragment 已按「分屏保活、后台暂停」处理，跳过')
+    elif 'tkSplitKeepPlaying' in pf:
+        if prev not in pf:
+            fail('PlayFragment.onPause 旧注入块未命中', 'apply_split_keepalive')
+        pf = pf.replace(prev, new, 1)
+        write_text(pf_path, pf)
+        log('PlayFragment：旧版「无条件不暂停」→ 改为分屏保活、回桌面暂停')
+    elif old in pf:
         pf = pf.replace(old, new, 1)
         write_text(pf_path, pf)
-        log('PlayFragment：失焦不再暂停，视频继续播')
+        log('PlayFragment：分屏保活 + 回桌面暂停')
+    else:
+        fail('PlayFragment.onPause 锚点丢失', 'apply_split_keepalive')
 
 
 PORTRAIT_METHOD = '''    private void updatePortraitMenu(boolean isPortrait) {
@@ -6365,6 +6474,7 @@ def main():
     _step('apply_more_dialog', apply_more_dialog)            # 竖屏更多弹窗（重播/默认/硬解/重置/音轨/视轨）
     _step('apply_buffer_fix', apply_buffer_fix)              # EXO 缓冲微调，seek 后更快出画面
     _step('apply_full_preview_fix', apply_full_preview_fix)
+    _step('apply_sort_fallback', apply_sort_fallback)
     _step('apply_search_source_fix', apply_search_source_fix)
     if OPT_PARSE_HARDENING: _step('apply_parse_hardening', apply_parse_hardening)
     if OPT_PLAY_FAST_START: _step('apply_fast_start_play', apply_fast_start_play)  # U102：起播提速
