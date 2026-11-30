@@ -46,7 +46,7 @@ SRC = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else '.')
 DEF_URL = sys.argv[2] if len(sys.argv) > 2 else ''
 APP_NAME = (sys.argv[3] if len(sys.argv) > 3 else '').strip() or 'NZ'
 
-VER = 'VER-20261130-U95'   # 每改一次脚本必须同步这里（云端日志/排障只认它）
+VER = 'VER-20261130-U96-D'   # 每改一次脚本必须同步这里（云端日志/排障只认它）
 
 # ============ 可裁剪开关 ============
 # 2026-11-23 拆分：把"只提速、不改播放结果"和"改播放行为"分开，不再一把全关。
@@ -91,14 +91,16 @@ OPT_DNS_DEFAULT = True        # 18 DNS 默认值改成腾讯 DoH
 OPT_TOP_TIME_FIX = False      # 19 右上角时间/网速显隐（已回上游，本项关闭）
 OPT_MERGE_SOURCE_ADS = True   # 21 合并源里的 ads 名单进过滤表（= 上游行为）
 OPT_PUSH_BTN = False          # 20 播放页「投屏」保持上游原样（汉字「投屏」+ DLNA 设备列表，不改「推送」）
-OPT_RENDER_FIX = True         # 22 画面比例：修「填充」档拿 MeasureSpec 原值 + 补回像素宽高比（治拉扁）
+OPT_RENDER_FIX = True         # 22 画面比例总开关：修「填充」档拿 MeasureSpec 原值；EXO/IJK 宽高比折算由下面两个子开关分别控制
+OPT_RENDER_FIX_EXO = False    # 22b Exo 宽高比折算：关闭（回归上游基线——上游 Exo 不乘 PAR，实测 Exo 端折算会把个别片源算扁，故不注入）
+OPT_RENDER_FIX_IJK = True     # 22c IJK 按 SAR 折算显示宽（基线 IJK 裸报编码宽会扁，保留折算；实测 IJK 端正常）
 OPT_APP_UPDATE = True         # 23 关于页「检查更新」：在线检测新版本 APK 并引导安装（手动触发，不弹窗打扰）
 OPT_DEFAULT_CONFIG = False      # 24 首启内置订阅地址（已关闭：APK 不写死订阅，首启空白手动填；函数保留，需要再开）
 OPT_NETWORK_UA = True          # 25 网络层：连接失败重试 + 订阅文本剥 BOM（UA 身份相关拆成下面两个独立开关）
-OPT_UA_INTERCEPTOR = False     # 25a 全局 OkHttp 空 UA 兜底拦截器（U95 关：空 UA 维持 okhttp/内核默认身份，不补浏览器）
-OPT_SUB_UA_BROWSER = False     # 25b 拉订阅配置 UA 换成浏览器身份（U95 关：保持基线 okhttp/3.15）
+OPT_UA_INTERCEPTOR = True     # 25a 全局 OkHttp 空 UA 兜底拦截器（U95 关：空 UA 维持 okhttp/内核默认身份，不补浏览器）
+OPT_SUB_UA_BROWSER = True     # 25b 拉订阅配置 UA 换成浏览器身份（U95 关：保持基线 okhttp/3.15）
 OPT_TIMEOUT_TUNE = True        # 26 超时均衡：解析取地址 18s、起播兜底 22s；HTTP 建连 10s、读写 15s；不动播放器内部分片重试与下载链路
-OPT_EXO_UA_FALLBACK = False    # 27 Exo 播放侧空 UA 兜底浏览器身份（U95 关：保持 Exo 内核原生默认标识）
+OPT_EXO_UA_FALLBACK = True    # 27 Exo 播放侧空 UA 兜底浏览器身份（U95 关：保持 Exo 内核原生默认标识）
 OPT_PARSE_HARDENING = False    # 28 解析失败同线路自动换 json 解析器重试（U95 关：回到基线 autoRetry 换候选/切内核/换线路重试链）
 # 内置更新信息（直接打包进 APP，不再依赖外部 update.json 清单）：主链接 + 备用链接两条，主链失败自动切备用。
 # 发新版时改这几项即可：
@@ -106,7 +108,7 @@ OPT_PARSE_HARDENING = False    # 28 解析失败同线路自动换 json 解析�
 #   UPDATE_APK_URL / UPDATE_BACKUP_URL 换成新包直链，两条文件名保持一致；备用链留空则只走主链。
 UPDATE_VERSION_CODE = 103
 UPDATE_VERSION_NAME = '1.0.3'
-UPDATE_NOTE = '更新说明：在这里写本版改了什么。'
+UPDATE_NOTE = '对照版D：剔除【解析失败自动换解析器重试】，其余三项（全局拦截器/订阅浏览器UA/Exo UA兜底）开启。'
 UPDATE_APK_URL = 'https://raw.githubusercontent.com/nzsm/tv-build/main/apk/TVBox_release-python64_20261128-0026.apk'
 UPDATE_BACKUP_URL = 'https://nzsm.github.io/tv-build/apk/TVBox_release-python64_20261128-0026.apk'
 LAYOUT = 'app/src/main/res/layout/player_vod_control_view.xml'
@@ -4500,7 +4502,7 @@ def apply_render_fix():
     IJK = 'player/src/main/java/xyz/doikki/videoplayer/ijk/IjkPlayer.java'
     hit = 0
 
-    # ---- 22-1 「填充」档 ----
+    # ---- 22-1 「填充」档（随主开关）----
     p = jp(MH)
     t = read_text(p)
     if 'tkRenderFixFill' not in t:
@@ -4516,48 +4518,55 @@ def apply_render_fix():
         write_text(p, t.replace(a, b, 1))
         hit += 1
 
-    # ---- 22-2 EXO 补像素宽高比 ----
-    p = jp(EXO)
-    t = read_text(p)
-    if 'tkRenderFixExo' not in t:
-        a = ('    public void onVideoSizeChanged(VideoSize videoSize) {' + L
-             + '        if (mPlayerEventListener != null) {' + L
-             + '            mPlayerEventListener.onVideoSizeChanged(videoSize.width, videoSize.height);')
-        b = ('    public void onVideoSizeChanged(VideoSize videoSize) {' + L
-             + '        if (mPlayerEventListener != null) {' + L
-             + '            /* tkRenderFixExo：补回像素宽高比，否则 anamorphic 片源被拉扁 */' + L
-             + '            int tkW = videoSize.width;' + L
-             + '            float tkR = videoSize.pixelWidthHeightRatio;' + L
-             + '            if (tkR > 0.5f && tkR < 3.0f && Math.abs(tkR - 1.0f) > 0.01f) tkW = (int) (tkW * tkR + 0.5f);' + L
-             + '            mPlayerEventListener.onVideoSizeChanged(tkW, videoSize.height);')
-        if t.count(a) != 1:
-            fail('画面比例锚点丢失：ExoMediaPlayer.onVideoSizeChanged')
-        write_text(p, t.replace(a, b, 1))
-        hit += 1
+    # ---- 22-2 EXO 补像素宽高比（子开关）----
+    if OPT_RENDER_FIX_EXO:
+        p = jp(EXO)
+        t = read_text(p)
+        if 'tkRenderFixExo' not in t:
+            a = ('    public void onVideoSizeChanged(VideoSize videoSize) {' + L
+                 + '        if (mPlayerEventListener != null) {' + L
+                 + '            mPlayerEventListener.onVideoSizeChanged(videoSize.width, videoSize.height);')
+            b = ('    public void onVideoSizeChanged(VideoSize videoSize) {' + L
+                 + '        if (mPlayerEventListener != null) {' + L
+                 + '            /* tkRenderFixExo：补回像素宽高比，否则 anamorphic 片源被拉扁 */' + L
+                 + '            int tkW = videoSize.width;' + L
+                 + '            float tkR = videoSize.pixelWidthHeightRatio;' + L
+                 + '            if (tkR > 0.5f && tkR < 3.0f && Math.abs(tkR - 1.0f) > 0.01f) tkW = (int) (tkW * tkR + 0.5f);' + L
+                 + '            mPlayerEventListener.onVideoSizeChanged(tkW, videoSize.height);')
+            if t.count(a) != 1:
+                fail('画面比例锚点丢失：ExoMediaPlayer.onVideoSizeChanged')
+            write_text(p, t.replace(a, b, 1))
+            hit += 1
+    else:
+        log('Exo 宽高比折算：关闭（保持基线上报编码宽高）')
 
-    # ---- 22-2 IJK 按 SAR 折算 ----
-    p = jp(IJK)
-    t = read_text(p)
-    if 'tkRenderFixIjk' not in t:
-        a = ('    public void onVideoSizeChanged(IMediaPlayer mp, int width, int height, int sar_num, int sar_den) {' + L
-             + '        int videoWidth = mp.getVideoWidth();' + L
-             + '        int videoHeight = mp.getVideoHeight();' + L
-             + '        if (videoWidth != 0 && videoHeight != 0) {')
-        b = ('    public void onVideoSizeChanged(IMediaPlayer mp, int width, int height, int sar_num, int sar_den) {' + L
-             + '        int videoWidth = mp.getVideoWidth();' + L
-             + '        int videoHeight = mp.getVideoHeight();' + L
-             + '        /* tkRenderFixIjk：按 SAR 折算显示宽（sar 为 0 或相等时不动，折算后超过 4 倍视为异常放弃） */' + L
-             + '        if (sar_num > 0 && sar_den > 0 && sar_num != sar_den) {' + L
-             + '            int tkW = (int) ((long) videoWidth * sar_num / sar_den);' + L
-             + '            if (tkW > 0 && tkW <= videoWidth * 4) videoWidth = tkW;' + L
-             + '        }' + L
-             + '        if (videoWidth != 0 && videoHeight != 0) {')
-        if t.count(a) != 1:
-            fail('画面比例锚点丢失：IjkPlayer.onVideoSizeChanged')
-        write_text(p, t.replace(a, b, 1))
-        hit += 1
+    # ---- 22-2 IJK 按 SAR 折算（子开关）----
+    if OPT_RENDER_FIX_IJK:
+        p = jp(IJK)
+        t = read_text(p)
+        if 'tkRenderFixIjk' not in t:
+            a = ('    public void onVideoSizeChanged(IMediaPlayer mp, int width, int height, int sar_num, int sar_den) {' + L
+                 + '        int videoWidth = mp.getVideoWidth();' + L
+                 + '        int videoHeight = mp.getVideoHeight();' + L
+                 + '        if (videoWidth != 0 && videoHeight != 0) {')
+            b = ('    public void onVideoSizeChanged(IMediaPlayer mp, int width, int height, int sar_num, int sar_den) {' + L
+                 + '        int videoWidth = mp.getVideoWidth();' + L
+                 + '        int videoHeight = mp.getVideoHeight();' + L
+                 + '        /* tkRenderFixIjk：按 SAR 折算显示宽（sar 为 0 或相等时不动，折算后超过 4 倍视为异常放弃） */' + L
+                 + '        if (sar_num > 0 && sar_den > 0 && sar_num != sar_den) {' + L
+                 + '            int tkW = (int) ((long) videoWidth * sar_num / sar_den);' + L
+                 + '            if (tkW > 0 && tkW <= videoWidth * 4) videoWidth = tkW;' + L
+                 + '        }' + L
+                 + '        if (videoWidth != 0 && videoHeight != 0) {')
+            if t.count(a) != 1:
+                fail('画面比例锚点丢失：IjkPlayer.onVideoSizeChanged')
+            write_text(p, t.replace(a, b, 1))
+            hit += 1
+    else:
+        log('IJK 宽高比折算：关闭（保持基线上报编码宽高）')
 
-    log('画面比例：修「填充」档 1 处、补像素宽高比 2 处（EXO 用 pixelWidthHeightRatio / IJK 用 SAR）')
+    log('画面比例：修「填充」档 1 处；EXO 折算=%s / IJK 折算=%s'
+        % ('开' if OPT_RENDER_FIX_EXO else '关', '开' if OPT_RENDER_FIX_IJK else '关'))
 
 
 def apply_dns_default():
