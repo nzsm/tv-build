@@ -1,4 +1,4 @@
-# CI 失败日志  2026-11-30 13:34:38Z
+# CI 失败日志  2026-11-30 13:53:40Z
 
 ## 环境
 openjdk version "17.0.21.1" 2026-11-17
@@ -12,7 +12,7 @@ ANDROID_SDK_ROOT=/usr/local/lib/android/sdk
 /usr/local/lib/android/sdk/ndk/30.0.16248370
 
 ## 复现自检（源码目录状态）
--rw-r--r-- 1 runner runner 5296 Nov 30 13:34 tvboxos-src/gradlew
+-rw-r--r-- 1 runner runner 5296 Nov 30 13:53 tvboxos-src/gradlew
 #!/usr/bin/env sh
 
 ##############################################################################
@@ -28,7 +28,7 @@ org.gradle.caching=true
 
 ## 增强脚本输出（最后 120 行）
 ```
-❌ ApiConfig.java 不存在，终止注入
+❌ ApiConfig.java 不存在
 ```
 
 ## 产物与自检痕迹
