@@ -52,7 +52,7 @@ SRC = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else '.')
 DEF_URL = sys.argv[2] if len(sys.argv) > 2 else ''
 APP_NAME = (sys.argv[3] if len(sys.argv) > 3 else '').strip() or 'NZ'
 
-VER = 'VER-20261201-U105'   # 每改一次脚本必须同步这里（云端日志/排障只认它）
+VER = 'VER-20261201-U106'   # 每改一次脚本必须同步这里（云端日志/排障只认它）
 
 # ============ 可裁剪开关 ============
 # 2026-11-23 拆分：把"只提速、不改播放结果"和"改播放行为"分开，不再一把全关。
@@ -6163,8 +6163,12 @@ def apply_split_keepalive():
            + '        if (mVideoView == null) return;' + L
            + '        boolean tkMulti = false;' + L
            + '        try {' + L
-           + '            tkMulti = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N' + L
-           + '                    && isInMultiWindowMode();' + L
+           + '            // 注意：isInMultiWindowMode() 是 Activity 的方法，Fragment 里没有，' + L
+           + '            // 必须经 getActivity() 调，直接写会编译报 cannot find symbol。' + L
+           + '            android.app.Activity tkAct = getActivity();' + L
+           + '            tkMulti = tkAct != null' + L
+           + '                    && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N' + L
+           + '                    && tkAct.isInMultiWindowMode();' + L
            + '        } catch (Throwable ignored) {' + L
            + '        }' + L
            + '        if (tkMulti) return;' + L
@@ -6175,7 +6179,20 @@ def apply_split_keepalive():
            + '        } catch (Throwable ignored) {' + L
            + '        }' + L
            + '    }')
-    if 'tkBgPause' in pf:
+    bad = ('    @Override' + L
+           + '    public void onPause() {' + L
+           + '        super.onPause();' + L
+           + '        // tkBgPause：只有「分屏 / 多窗口」才继续播（来短信自动分屏、手动分屏都算）；' + L)
+    if 'tkBgPause' in pf and 'tkAct.isInMultiWindowMode()' not in pf:
+        i = pf.find('    @Override' + L + '    public void onPause() {')
+        k = pf.find('    }', pf.find('tkMulti = android.os.Build.VERSION', i))
+        k = pf.find(L + '    }', k) + len(L + '    }')
+        if i < 0 or k < len(L + '    }'):
+            fail('PlayFragment.onPause 旧块定位失败', 'apply_split_keepalive')
+        pf = pf[:i] + new + pf[k:]
+        write_text(pf_path, pf)
+        log('PlayFragment：修掉 isInMultiWindowMode 编译错误（Fragment 需经 getActivity 调用）')
+    elif 'tkBgPause' in pf:
         log('PlayFragment 已按「分屏保活、后台暂停」处理，跳过')
     elif 'tkSplitKeepPlaying' in pf:
         if prev not in pf:
