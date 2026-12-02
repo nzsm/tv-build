@@ -26,6 +26,7 @@
 #   云端编译日志第一行会打印：脚本版本 · 总行数 · 文件指纹(前8位)
 #   同一版本号而指纹不同 = 文件被改过；指纹也不同 = 换了另一个文件
 # ============================================================================
+# U127  新增 MPV 内核（libmpv 0.5.1 / FFmpeg 7.1）：AV1 软解 + DoVi 映射，可选第三内核，失败自动回退 EXO
 # U126  proguard 清掉旧 exoplayer2 keep/dontwarn 死规则，换 media3 兜底
 # U125  解析缓存：同一线路同一地址 5 分钟内复用上次解析结果，省一次往返（只缓存成功）
 # U124  源无分类时不再伪造「全部」分类（点进去必然空，容易被当成卡死），
@@ -97,7 +98,7 @@ SRC = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else '.')
 DEF_URL = sys.argv[2] if len(sys.argv) > 2 else ''
 APP_NAME = (sys.argv[3] if len(sys.argv) > 3 else '').strip() or 'NZ'
 
-VER = 'VER-20261202-U126'   # 每改一次脚本必须同步这里（云端日志/排障只认它）
+VER = 'VER-20261202-U127'   # 每改一次脚本必须同步这里（云端日志/排障只认它）
 
 # ============ 固定改动清单（U117 起：不再有开关，全部写死）============
 # 下面这些改动每次都无条件执行，生成结果与 U116 全开时完全一致：
@@ -5455,6 +5456,571 @@ def apply_proguard_cleanup():
     write_text(pf, t)
     log('proguard 死规则：旧 exoplayer2 keep/dontwarn 已替换为 media3 兜底规则')
 
+TK_MPV_KERNEL_PLAYER = r'''package com.github.tvbox.osc.player;
+
+import android.content.Context;
+import android.content.res.AssetFileDescriptor;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.view.Surface;
+import android.view.SurfaceHolder;
+
+import java.io.File;
+import java.util.Locale;
+import java.util.Map;
+
+import dev.jdtech.mpv.MPVLib;
+import xyz.doikki.videoplayer.player.AbstractPlayer;
+
+/**
+ * MPV（libmpv）播放内核适配层。
+ * 用途：补 AV1 软解、DoVi 映射这类 Exo/IJK 覆盖不到的片源，作为第三个可选内核。
+ * libmpv 0.5.1 内含 FFmpeg 7.1（dav1d / vvc / libplacebo gpu-next）。
+ * 只在 Android 8.0（API 26）以上可用，低版本或库缺失时自动回退 EXO。
+ */
+public class MpvKernelPlayer extends AbstractPlayer implements MPVLib.EventObserver {
+
+    private final Context mAppContext;
+    private final Handler mMain = new Handler(Looper.getMainLooper());
+
+    private boolean mInited = false;
+    private volatile boolean mReleased = false;
+    private volatile boolean mPrepared = false;
+    private volatile boolean mPaused = true;
+    private volatile boolean mBuffering = false;
+    private volatile boolean mCompleted = false;
+
+    private volatile long mDurationMs = 0L;
+    private volatile long mPositionMs = 0L;
+    private volatile long mCacheMs = 0L;
+    private volatile int mVideoW = 0;
+    private volatile int mVideoH = 0;
+
+    private float mSpeed = 1f;
+    private boolean mLooping = false;
+
+    public MpvKernelPlayer(Context context) {
+        mAppContext = context.getApplicationContext();
+    }
+
+    /** 设备是否支持 MPV：API>=26 且包内确实带了 libmpv.so。 */
+    public static boolean isSupported(Context context) {
+        try {
+            if (Build.VERSION.SDK_INT < 26) return false;
+            if (context == null) return false;
+            File so = new File(context.getApplicationInfo().nativeLibraryDir, "libmpv.so");
+            return so.exists();
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private void opt(String key, String value) {
+        try {
+            MPVLib.setOptionString(key, value);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void obs(String name, int format) {
+        try {
+            MPVLib.observeProperty(name, format);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    // ---------------- 生命周期 ----------------
+
+    @Override
+    public void initPlayer() {
+        if (mInited) return;
+        if (!isSupported(mAppContext)) {
+            postError();
+            return;
+        }
+        try {
+            MPVLib.create(mAppContext);
+            opt("vo", "gpu-next");
+            opt("gpu-context", "android");
+            opt("hwdec", "mediacodec");
+            opt("hwdec-codecs", "h264,hevc,mpeg4,vp9,av1");
+            opt("ao", "audiotrack");
+            opt("config", "no");
+            opt("terminal", "no");
+            opt("idle", "yes");
+            opt("keep-open", "no");
+            opt("input-default-bindings", "no");
+            opt("osc", "no");
+            opt("user-agent", "okhttp/3.15");
+            MPVLib.init();
+            mInited = true;
+
+            obs("time-pos", MPVLib.MPV_FORMAT_DOUBLE);
+            obs("duration", MPVLib.MPV_FORMAT_DOUBLE);
+            obs("demuxer-cache-time", MPVLib.MPV_FORMAT_DOUBLE);
+            obs("pause", MPVLib.MPV_FORMAT_FLAG);
+            obs("paused-for-cache", MPVLib.MPV_FORMAT_FLAG);
+            obs("eof-reached", MPVLib.MPV_FORMAT_FLAG);
+            obs("width", MPVLib.MPV_FORMAT_INT64);
+            obs("height", MPVLib.MPV_FORMAT_INT64);
+            MPVLib.addObserver(this);
+        } catch (Throwable t) {
+            t.printStackTrace();
+            mInited = false;
+            postError();
+        }
+    }
+
+    @Override
+    public void setDataSource(String path, Map<String, String> headers) {
+        try {
+            if (!mInited) return;
+            StringBuilder sb = new StringBuilder();
+            if (headers != null) {
+                for (Map.Entry<String, String> e : headers.entrySet()) {
+                    if (e.getKey() == null || e.getValue() == null) continue;
+                    if (sb.length() > 0) sb.append(",");
+                    sb.append(e.getKey()).append(": ").append(e.getValue());
+                }
+            }
+            if (sb.length() > 0) MPVLib.setPropertyString("http-header-fields", sb.toString());
+            mPrepared = false;
+            mCompleted = false;
+            mPositionMs = 0L;
+            mDurationMs = 0L;
+            MPVLib.command(new String[]{"loadfile", path, "replace"});
+        } catch (Throwable t) {
+            t.printStackTrace();
+            postError();
+        }
+    }
+
+    @Override
+    public void setDataSource(AssetFileDescriptor fd) {
+        try {
+            if (fd == null) return;
+            setDataSource("fd://" + fd.getFileDescriptor().toString(), null);
+        } catch (Throwable t) {
+            postError();
+        }
+    }
+
+    @Override
+    public void prepareAsync() {
+        // mpv 的 loadfile 本身就是异步加载，这里无需额外动作
+    }
+
+    @Override
+    public void start() {
+        try {
+            if (mInited) MPVLib.setPropertyBoolean("pause", Boolean.FALSE);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    @Override
+    public void pause() {
+        try {
+            if (mInited) MPVLib.setPropertyBoolean("pause", Boolean.TRUE);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    @Override
+    public void stop() {
+        try {
+            if (mInited) MPVLib.command(new String[]{"stop"});
+        } catch (Throwable ignored) {
+        }
+        mPrepared = false;
+    }
+
+    @Override
+    public void reset() {
+        stop();
+    }
+
+    @Override
+    public boolean isPlaying() {
+        return mPrepared && !mPaused && !mCompleted;
+    }
+
+    @Override
+    public void seekTo(long time) {
+        try {
+            if (mInited) {
+                MPVLib.command(new String[]{"seek", String.format(Locale.US, "%.3f", time / 1000f), "absolute+exact"});
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    @Override
+    public void release() {
+        mReleased = true;
+        try {
+            if (mInited) {
+                MPVLib.removeObserver(this);
+                MPVLib.destroy();
+            }
+        } catch (Throwable ignored) {
+        }
+        mInited = false;
+    }
+
+    @Override
+    public long getCurrentPosition() {
+        return mPositionMs;
+    }
+
+    @Override
+    public long getDuration() {
+        return mDurationMs;
+    }
+
+    @Override
+    public int getBufferedPercentage() {
+        try {
+            if (mDurationMs <= 0) return 0;
+            long p = mCacheMs * 100 / mDurationMs;
+            if (p < 0) p = 0;
+            if (p > 100) p = 100;
+            return (int) p;
+        } catch (Throwable t) {
+            return 0;
+        }
+    }
+
+    @Override
+    public void setSurface(Surface surface) {
+        try {
+            if (!mInited) return;
+            if (surface != null && surface.isValid()) MPVLib.attachSurface(surface);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    @Override
+    public void setDisplay(SurfaceHolder holder) {
+        setSurface(holder == null ? null : holder.getSurface());
+    }
+
+    @Override
+    public void setVolume(float v1, float v2) {
+        try {
+            if (mInited) MPVLib.setPropertyDouble("volume", Double.valueOf(Math.max(v1, v2) * 100.0));
+        } catch (Throwable ignored) {
+        }
+    }
+
+    @Override
+    public void setLooping(boolean isLooping) {
+        mLooping = isLooping;
+        try {
+            if (mInited) MPVLib.setPropertyString("loop-file", isLooping ? "inf" : "no");
+        } catch (Throwable ignored) {
+        }
+    }
+
+    @Override
+    public void setOptions() {
+    }
+
+    @Override
+    public void setSpeed(float speed) {
+        mSpeed = speed;
+        try {
+            if (mInited) MPVLib.setPropertyDouble("speed", Double.valueOf(speed));
+        } catch (Throwable ignored) {
+        }
+    }
+
+    @Override
+    public float getSpeed() {
+        return mSpeed;
+    }
+
+    @Override
+    public long getTcpSpeed() {
+        return 0L;
+    }
+
+    // ---------------- mpv 事件 ----------------
+
+    @Override
+    public void event(int eventId) {
+        try {
+            if (mReleased || !mInited) return;
+            if (eventId == MPVLib.MPV_EVENT_FILE_LOADED) {
+                mPrepared = true;
+                final long startPos = getStartPosition();
+                if (startPos > 0) {
+                    seekTo(startPos);
+                    markStartPositionApplied();
+                }
+                mMain.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (mPlayerEventListener != null) mPlayerEventListener.onPrepared();
+                    }
+                });
+                start();
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    @Override
+    public void eventProperty(String name) {
+    }
+
+    @Override
+    public void eventProperty(String name, long value) {
+        try {
+            if ("width".equals(name)) {
+                mVideoW = (int) value;
+                postVideoSize();
+            } else if ("height".equals(name)) {
+                mVideoH = (int) value;
+                postVideoSize();
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    @Override
+    public void eventProperty(String name, double value) {
+        try {
+            if ("time-pos".equals(name)) {
+                mPositionMs = (long) (value * 1000);
+            } else if ("duration".equals(name)) {
+                mDurationMs = (long) (value * 1000);
+            } else if ("demuxer-cache-time".equals(name)) {
+                mCacheMs = (long) (value * 1000);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    @Override
+    public void eventProperty(String name, boolean value) {
+        try {
+            if ("pause".equals(name)) {
+                mPaused = value;
+            } else if ("paused-for-cache".equals(name)) {
+                if (value && !mBuffering) {
+                    mBuffering = true;
+                    postInfo(MEDIA_INFO_BUFFERING_START);
+                } else if (!value && mBuffering) {
+                    mBuffering = false;
+                    postInfo(MEDIA_INFO_BUFFERING_END);
+                }
+            } else if ("eof-reached".equals(name)) {
+                if (value && !mLooping && !mCompleted) {
+                    mCompleted = true;
+                    mMain.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (mPlayerEventListener != null) mPlayerEventListener.onCompletion();
+                        }
+                    });
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    @Override
+    public void eventProperty(String name, String value) {
+    }
+
+    private void postVideoSize() {
+        final int w = mVideoW;
+        final int h = mVideoH;
+        if (w <= 0 || h <= 0) return;
+        mMain.post(new Runnable() {
+            @Override
+            public void run() {
+                if (mPlayerEventListener != null) mPlayerEventListener.onVideoSizeChanged(w, h);
+            }
+        });
+    }
+
+    private void postInfo(final int what) {
+        mMain.post(new Runnable() {
+            @Override
+            public void run() {
+                if (mPlayerEventListener != null) mPlayerEventListener.onInfo(what, 0);
+            }
+        });
+    }
+
+    private void postError() {
+        mMain.post(new Runnable() {
+            @Override
+            public void run() {
+                if (mPlayerEventListener != null) mPlayerEventListener.onError();
+            }
+        });
+    }
+}'''
+
+TK_MPV_KERNEL_FACTORY = r'''package com.github.tvbox.osc.player;
+
+import android.content.Context;
+
+import xyz.doikki.videoplayer.player.PlayerFactory;
+
+/** MPV 内核工厂：注册给 dkplayer 的 VideoView 使用。 */
+public class MpvKernelPlayerFactory extends PlayerFactory<MpvKernelPlayer> {
+
+    public static MpvKernelPlayerFactory create() {
+        return new MpvKernelPlayerFactory();
+    }
+
+    @Override
+    public MpvKernelPlayer createPlayer(Context context) {
+        return new MpvKernelPlayer(context);
+    }
+}'''
+
+
+def apply_mpv_kernel():
+    """U127 MPV 内核（第三个点播内核，最小可用版）：
+    1) app 依赖 libmpv 0.5.1（内含 FFmpeg 7.1：dav1d 解 AV1、vvc 解码器、libplacebo gpu-next 做 HDR/DoVi 映射）；
+    2) 新增 MpvKernelPlayer（实现 dkplayer 的 AbstractPlayer），播放/暂停/seek/缓冲/时长/倍速/音量/起播位置全接；
+    3) PlayerHelper 增加第 3 项「MPV内核」，只在 API>=26 且包内确有 libmpv.so 时出现，其余情况自动回退 EXO；
+    4) 播放失败自动换内核：MPV 失败 -> EXO（原逻辑只认 1<->2）；
+    5) IJK 的 libplayer.so 与 mpv 的同名，改名 libijkplayer.so 并同步改加载名，否则打包直接冲突。
+    只加不删：EXO/IJK 两条原路径行为不变。"""
+    L = chr(10)
+    # 1) 依赖
+    g = jp('app/build.gradle')
+    t = read_text(g)
+    if 'dev.jdtech.mpv:libmpv' not in t:
+        a = "    implementation 'org.nanohttpd:nanohttpd:2.3.1'"
+        if t.count(a) != 1:
+            fail('MPV 锚点丢失：app/build.gradle 依赖块', 'apply_mpv_kernel')
+        t = t.replace(a, a + L + "    implementation 'dev.jdtech.mpv:libmpv:0.5.1'", 1)
+        write_text(g, t)
+        log('MPV 内核：已加 libmpv 0.5.1 依赖（FFmpeg 7.1 / dav1d / gpu-next）')
+    else:
+        log('MPV 内核：依赖已存在，跳过')
+
+    # 2) 清单：库要求 minSdk 26，用 overrideLibrary 放行，运行时再按 API 判断
+    m = jp('app/src/main/AndroidManifest.xml')
+    t = read_text(m)
+    if 'tools:overrideLibrary="dev.jdtech.mpv"' not in t:
+        if 'xmlns:tools=' not in t:
+            a = 'xmlns:android="http://schemas.android.com/apk/res/android"'
+            if t.count(a) != 1:
+                fail('MPV 锚点丢失：manifest xmlns', 'apply_mpv_kernel')
+            t = t.replace(a, a + L + '    xmlns:tools="http://schemas.android.com/tools"', 1)
+        i = t.find('    <uses-feature')
+        if i < 0:
+            fail('MPV 锚点丢失：manifest uses-feature', 'apply_mpv_kernel')
+        t = t[:i] + '    <uses-sdk tools:overrideLibrary="dev.jdtech.mpv" />' + L + L + t[i:]
+        write_text(m, t)
+        log('MPV 内核：manifest 放行 dev.jdtech.mpv（minSdk 26，运行时判断）')
+
+    # 3) 播放器适配层
+    write_text(jp('app/src/main/java/com/github/tvbox/osc/player/MpvKernelPlayer.java'), TK_MPV_KERNEL_PLAYER)
+    write_text(jp('app/src/main/java/com/github/tvbox/osc/player/MpvKernelPlayerFactory.java'), TK_MPV_KERNEL_FACTORY)
+
+    # 4) PlayerHelper：名单 / 存在检测 / 分发
+    fp = jp(PLAYER_HELPER)
+    t = read_text(fp)
+    if 'MpvKernelPlayerFactory' not in t:
+        a = 'import com.github.tvbox.osc.player.IjkMediaPlayer;'
+        if t.count(a) != 1:
+            fail('MPV 锚点丢失：PlayerHelper import', 'apply_mpv_kernel')
+        t = t.replace(a, a + L
+                      + 'import com.github.tvbox.osc.player.MpvKernelPlayer;' + L
+                      + 'import com.github.tvbox.osc.player.MpvKernelPlayerFactory;', 1)
+
+        a1 = ('        } else if (playerType == 2) {' + L
+              + '            playerFactory = ExoMediaPlayerFactory.create();' + L
+              + '        } else {')
+        b1 = ('        } else if (playerType == 2) {' + L
+              + '            playerFactory = ExoMediaPlayerFactory.create();' + L
+              + '        } else if (playerType == 3 && MpvKernelPlayer.isSupported(com.github.tvbox.osc.base.App.getInstance())) {' + L
+              + '            playerFactory = MpvKernelPlayerFactory.create();' + L
+              + '        } else {')
+        if t.count(a1) != 1:
+            fail('MPV 锚点丢失：updateCfg(playerType) 分支', 'apply_mpv_kernel')
+        t = t.replace(a1, b1, 1)
+
+        a2 = ('        } else if (playType == 2) {' + L
+              + '            playerFactory = ExoMediaPlayerFactory.create();' + L
+              + '        } else {')
+        b2 = ('        } else if (playType == 2) {' + L
+              + '            playerFactory = ExoMediaPlayerFactory.create();' + L
+              + '        } else if (playType == 3 && MpvKernelPlayer.isSupported(com.github.tvbox.osc.base.App.getInstance())) {' + L
+              + '            playerFactory = MpvKernelPlayerFactory.create();' + L
+              + '        } else {')
+        if t.count(a2) != 1:
+            fail('MPV 锚点丢失：updateCfg(playType) 分支', 'apply_mpv_kernel')
+        t = t.replace(a2, b2, 1)
+
+        i = t.find('            playersInfo.put(2, ')
+        if i < 0:
+            fail('MPV 锚点丢失：playersInfo 2', 'apply_mpv_kernel')
+        j = t.index(L, i)
+        t = t[:j] + L + '            playersInfo.put(3, "MPV内核");' + t[j:]
+
+        i = t.find('            playersExist.put(2, ')
+        if i < 0:
+            fail('MPV 锚点丢失：playersExist 2', 'apply_mpv_kernel')
+        j = t.index(L, i)
+        t = t[:j] + L + '            playersExist.put(3, MpvKernelPlayer.isSupported(com.github.tvbox.osc.base.App.getInstance()));' + t[j:]
+        write_text(fp, t)
+        log('MPV 内核：PlayerHelper 已加第 3 项（API<26 自动回退 EXO）')
+
+    # 5) 播放失败换内核：3 -> 2
+    vc = jp('app/src/main/java/com/github/tvbox/osc/player/controller/VodController.java')
+    t = read_text(vc)
+    if 'playerType == 3 ? 2' not in t:
+        a = 'int p_type = (playerType == 1) ? playerType + 1 : (playerType == 2) ? playerType - 1 : playerType;'
+        if t.count(a) != 1:
+            fail('MPV 锚点丢失：switchPlayer 类型映射', 'apply_mpv_kernel')
+        t = t.replace(a, 'int p_type = (playerType == 1) ? playerType + 1 : (playerType == 2) ? playerType - 1 : (playerType == 3 ? 2 : playerType);', 1)
+        write_text(vc, t)
+        log('MPV 内核：MPV 播放失败自动回退 EXO')
+
+    # 6) libplayer.so 同名冲突：IJK 侧改名
+    renamed = 0
+    for abi in ('arm64-v8a', 'armeabi-v7a', 'x86', 'x86_64'):
+        src = jp('player/src/main/jniLibs/' + abi + '/libplayer.so')
+        dst = jp('player/src/main/jniLibs/' + abi + '/libijkplayer.so')
+        if os.path.exists(src):
+            if os.path.exists(dst):
+                os.remove(dst)
+            shutil.move(src, dst)
+            renamed += 1
+    ip = jp('player/src/main/java/tv/danmaku/ijk/media/player/IjkMediaPlayer.java')
+    t = read_text(ip)
+    a = '                    libLoader.loadLibrary("player");'
+    if a in t:
+        if t.count(a) != 1:
+            fail('MPV 锚点丢失：IJK loadLibrary(player) 不唯一', 'apply_mpv_kernel')
+        t = t.replace(a, '                    libLoader.loadLibrary("ijkplayer"); // 与 MPV 的 libplayer.so 同名，IJK 侧改名', 1)
+        write_text(ip, t)
+    if renamed == 0 and 'loadLibrary("ijkplayer")' not in read_text(ip):
+        fail('MPV 内核：libplayer.so 改名与加载名都没生效', 'apply_mpv_kernel')
+    if renamed > 0:
+        log('MPV 内核：IJK 的 libplayer.so -> libijkplayer.so（%d 个 ABI），加载名同步' % renamed)
+    else:
+        log('MPV 内核：libplayer.so 已改过名，跳过')
+
+    # 7) 自检
+    if not os.path.exists(jp('app/src/main/java/com/github/tvbox/osc/player/MpvKernelPlayer.java')):
+        fail('MPV 内核：MpvKernelPlayer.java 未写出', 'apply_mpv_kernel')
+    if 'libmpv' not in read_text(jp('app/build.gradle')):
+        fail('MPV 内核：依赖未写入', 'apply_mpv_kernel')
+    log('MPV 内核：接入完成（第 3 个点播内核，EXO/IJK 路径不变）')
+
+
 def apply_version_code():
     """versionCode 改成 UTC 日期数字（YYYYMMDD）。同日重复跑幂等。"""
     g = jp('app/build.gradle')
@@ -6438,6 +7004,7 @@ def main():
     _step('apply_media3_upgrade', apply_media3_upgrade)  # U122：内核 Exo 2.19.1 → Media3 1.8.0
     _step('apply_parse_cache', apply_parse_cache)  # U125：解析结果 5 分钟缓存
     _step('apply_proguard_cleanup', apply_proguard_cleanup)  # U126：清 exoplayer2 死规则
+    _step('apply_mpv_kernel', apply_mpv_kernel)  # U127：MPV 内核（第三内核，可选）
     _step('self_check', self_check)
     _step('audit_cross_ref', audit_cross_ref)
     print('-' * 46)
