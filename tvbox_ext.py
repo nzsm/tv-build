@@ -26,6 +26,13 @@
 #   云端编译日志第一行会打印：脚本版本 · 总行数 · 文件指纹(前8位)
 #   同一版本号而指纹不同 = 文件被改过；指纹也不同 = 换了另一个文件
 # ============================================================================
+# U126  proguard 清掉旧 exoplayer2 keep/dontwarn 死规则，换 media3 兜底
+# U125  解析缓存：同一线路同一地址 5 分钟内复用上次解析结果，省一次往返（只缓存成功）
+# U124  源无分类时不再伪造「全部」分类（点进去必然空，容易被当成卡死），
+#       改为弹一次「该源没返回分类，接口可能已失效」，真实分类存在时行为不变
+# U123  修 Media3 闪退：布局 player_vod_control_view.xml 里还写着旧类
+#       com.google.android.exoplayer2.ui.SubtitleView，点播放时 inflate 直接炸；
+#       包名迁移范围从 java 扩到 res/layout 的 xml，并加全量核对
 # U122  内核升级：ExoPlayer 2.19.1 → AndroidX Media3 1.8.0（换包名+改 6 处 API 形变），
 #       compileSdk 35 / minSdk 21，aapt2 用 build-tools 内新版；本机实编译 release 通过
 # U121  容错升级：配置内容体检（网页/错误页/空内容不算配置），坏了自动回退上次成功的缓存，
@@ -90,7 +97,7 @@ SRC = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else '.')
 DEF_URL = sys.argv[2] if len(sys.argv) > 2 else ''
 APP_NAME = (sys.argv[3] if len(sys.argv) > 3 else '').strip() or 'NZ'
 
-VER = 'VER-20261202-U122'   # 每改一次脚本必须同步这里（云端日志/排障只认它）
+VER = 'VER-20261202-U126'   # 每改一次脚本必须同步这里（云端日志/排障只认它）
 
 # ============ 固定改动清单（U117 起：不再有开关，全部写死）============
 # 下面这些改动每次都无条件执行，生成结果与 U116 全开时完全一致：
@@ -3443,7 +3450,7 @@ def apply_sort_fallback():
     """切源后首页「分类菜单栏」整排消失的兜底（U104）：
     1) DefaultConfig.adjustSort：源在订阅里配了 categories 白名单、但过滤后一条不剩时，
        退回该源返回的全部分类 —— 上游过滤完为空不回退，表现就是切到该源后分类排只剩「主页」或全空；
-    2) HomeActivity：源真的没返回任何分类时，补一条「全部」，保证菜单栏至少有一个格子；
+    2) HomeActivity：源真的没返回任何分类时，弹一次说明（接口可能失效），不再伪造「全部」分类；
     3) 切源时清掉 skipNextUpdate，避免新源的分类结果被上一轮空态标记吞掉。
     只兜底「一条都没有」的情况，源正常给了分类时行为完全不变。"""
     L = chr(10)
@@ -3473,14 +3480,15 @@ def apply_sort_fallback():
         write_text(p1, t)
         log('   + 分类白名单过滤完为空时，回退该源全部分类')
 
-    # ② HomeActivity：一条分类都没有时补「全部」
+    # ② HomeActivity：一条分类都没有时只提示原因，不伪造分类（U124 起）
     p2 = jp('app/src/main/java/com/github/tvbox/osc/ui/activity/HomeActivity.java')
     t = read_text(p2)
     if 'tkEnsureSort' in t:
         log('   = 分类兜底（tkEnsureSort）已存在，跳过')
     else:
         m = (
-            '    // tk：该源一条分类都没返回时，补一个「全部」格子，别让首页菜单栏变空' + L
+            '    // tk：该源一条分类都没返回时，不造假分类，直接说清楚（U124）' + L
+            + '    private static boolean tkSortTipShown = false;' + L
             + '    private void tkEnsureSort(java.util.List<com.github.tvbox.osc.bean.MovieSort.SortData> d) {' + L
             + '        try {' + L
             + '            if (d == null) return;' + L
@@ -3489,12 +3497,10 @@ def apply_sort_fallback():
             + '                if (s == null) continue;' + L
             + '                if (!"my0".equals(s.id)) { tkHasReal = true; break; }' + L
             + '            }' + L
-            + '            if (tkHasReal) return;' + L
-            + '            com.github.tvbox.osc.bean.MovieSort.SortData tkAll =' + L
-            + '                    new com.github.tvbox.osc.bean.MovieSort.SortData("", "全部");' + L
-            + '            tkAll.filters = new java.util.ArrayList<>();' + L
-            + '            d.add(tkAll);' + L
-            + '            Toast.makeText(this, "该源没返回分类，已按「全部」显示", Toast.LENGTH_LONG).show();' + L
+            + '            if (tkHasReal) { tkSortTipShown = false; return; }' + L
+            + '            if (tkSortTipShown) return;' + L
+            + '            tkSortTipShown = true;' + L
+            + '            Toast.makeText(this, "该源没返回分类，接口可能已失效，换一个源试试", Toast.LENGTH_LONG).show();' + L
             + '        } catch (Throwable ignored) {' + L
             + '        }' + L
             + '    }' + L + L)
@@ -3516,7 +3522,7 @@ def apply_sort_fallback():
                           + '            skipNextUpdate = false; // tk：切源清掉上一轮空态标记，否则新源的分类结果会被吞一次' + L
                           + '            refreshHome(false);'), 1)
         write_text(p2, t)
-        log('   + 源无分类时补「全部」格子；切源清空态标记')
+        log('   + 源无分类时只提示、不再造「全部」格子；切源清空态标记')
 
 def apply_search_source_fix():
     """「指定搜索源」：勾了就只搜勾的，一个都不勾就真的不搜（上游会回退成全部源）。"""
@@ -5230,7 +5236,7 @@ def apply_media3_upgrade():
         if os.sep + 'build' + os.sep in dp + os.sep:
             continue
         for fn in fns:
-            if not fn.endswith('.java'):
+            if not (fn.endswith('.java') or fn.endswith('.xml')):
                 continue
             fp = os.path.join(dp, fn)
             s = read_text(fp)
@@ -5240,7 +5246,7 @@ def apply_media3_upgrade():
                 s = s.replace(old, new)
             write_text(fp, s)
             files += 1
-    log('Media3：包名迁移 %d 个 java 文件' % files)
+    log('Media3：包名迁移 %d 个文件（java + 布局 xml）' % files)
 
     def sub1(rel, old, new, tag):
         fp = jp(rel)
@@ -5315,7 +5321,7 @@ def apply_media3_upgrade():
         if os.sep + 'build' + os.sep in dp + os.sep:
             continue
         for fn in fns:
-            if fn.endswith('.java'):
+            if fn.endswith('.java') or fn.endswith('.xml'):
                 fp = os.path.join(dp, fn)
                 if 'com.google.android.exoplayer2.' in read_text(fp):
                     left.append(fp)
@@ -5324,6 +5330,130 @@ def apply_media3_upgrade():
              'apply_media3_upgrade')
     log('Media3：旧包名已清零，内核 = Media3 %s（+ jellyfin ffmpeg %s）' % (MEDIA3_VER, MEDIA3_FFMPEG))
 
+
+def apply_parse_cache():
+    """U125 解析缓存：同一条线路、同一个页面地址，5 分钟内再次解析直接复用上次拿到的播放地址。
+    只缓存 type=1（json 解析接口）的成功结果，失败不缓存；超时自动失效。
+    省掉的是一次解析请求往返（通常 1~3 秒），换线路/换源时 key 不同，不会串台。"""
+    L = chr(10)
+    pf = jp('app/src/main/java/com/github/tvbox/osc/ui/fragment/PlayFragment.java')
+    t = read_text(pf)
+    if 'tkParsePut' in t:
+        log('解析缓存：已存在，跳过')
+        return
+
+    fields = (
+        '    // tkParseCache：解析结果短期缓存（同一片源同一集 5 分钟内不重复请求解析接口）' + L
+        + '    private static final long TK_PARSE_TTL = 5 * 60 * 1000L;' + L
+        + '    private static final java.util.HashMap<String, String> tkParseCache = new java.util.HashMap<String, String>();' + L
+        + '    private static final java.util.HashMap<String, Long> tkParseCacheTs = new java.util.HashMap<String, Long>();' + L + L
+        + '    private static String tkParseKey(String pbUrl, String pageUrl) {' + L
+        + '        return (pbUrl == null ? "" : pbUrl) + "|" + (pageUrl == null ? "" : pageUrl);' + L
+        + '    }' + L + L
+        + '    private static String tkParseGet(String key) {' + L
+        + '        try {' + L
+        + '            Long ts = tkParseCacheTs.get(key);' + L
+        + '            if (ts == null) return null;' + L
+        + '            if (System.currentTimeMillis() - ts > TK_PARSE_TTL) {' + L
+        + '                tkParseCache.remove(key);' + L
+        + '                tkParseCacheTs.remove(key);' + L
+        + '                return null;' + L
+        + '            }' + L
+        + '            return tkParseCache.get(key);' + L
+        + '        } catch (Throwable e) {' + L
+        + '            return null;' + L
+        + '        }' + L
+        + '    }' + L + L
+        + '    private void tkParsePut(ParseBean pb, String pageUrl, String playUrl, HashMap<String, String> headers) {' + L
+        + '        try {' + L
+        + '            if (pb == null || playUrl == null || playUrl.isEmpty()) return;' + L
+        + '            if (!playUrl.startsWith("http")) return; // 相对地址/空壳不入缓存' + L
+        + '            org.json.JSONObject h = new org.json.JSONObject();' + L
+        + '            if (headers != null) {' + L
+        + '                for (String k : headers.keySet()) h.put(k, headers.get(k));' + L
+        + '            }' + L
+        + '            org.json.JSONObject v = new org.json.JSONObject();' + L
+        + '            v.put("u", playUrl);' + L
+        + '            v.put("h", h.toString());' + L
+        + '            if (tkParseCache.size() > 40) { tkParseCache.clear(); tkParseCacheTs.clear(); }' + L
+        + '            String key = tkParseKey(pb.getUrl(), pageUrl);' + L
+        + '            tkParseCache.put(key, v.toString());' + L
+        + '            tkParseCacheTs.put(key, System.currentTimeMillis());' + L
+        + '        } catch (Throwable ignored) {' + L
+        + '        }' + L
+        + '    }' + L + L
+        + '    private HashMap<String, String> tkParseHeaders(String v) {' + L
+        + '        try {' + L
+        + '            org.json.JSONObject o = new org.json.JSONObject(v);' + L
+        + '            return getHeaders(new org.json.JSONObject(o.optString("h", "{}")));' + L
+        + '        } catch (Throwable e) {' + L
+        + '            return null;' + L
+        + '        }' + L
+        + '    }' + L + L)
+    a = '    private HashMap<String, String> getHeaders(JSONObject object) {'
+    if t.count(a) != 1:
+        fail('解析缓存锚点丢失：getHeaders', 'apply_parse_cache')
+    t = t.replace(a, fields + a, 1)
+
+    hit = (
+        '        // tkParseCache：5 分钟内解析过同一个地址 → 直接播，省一次解析请求' + L
+        + '        if (pb != null && pb.getType() == 1) {' + L
+        + '            String tkKey = tkParseKey(pb.getUrl(), webUrl);' + L
+        + '            String tkV = tkParseGet(tkKey);' + L
+        + '            if (tkV != null) {' + L
+        + '                try {' + L
+        + '                    String tkU = new org.json.JSONObject(tkV).optString("u");' + L
+        + '                    if (tkU != null && !tkU.isEmpty()) {' + L
+        + '                        Toast.makeText(mContext, "解析缓存命中，免等待", Toast.LENGTH_SHORT).show();' + L
+        + '                        playUrl(tkU, tkParseHeaders(tkV));' + L
+        + '                        return;' + L
+        + '                    }' + L
+        + '                } catch (Throwable ignored) {' + L
+        + '                }' + L
+        + '            }' + L
+        + '        }' + L)
+    a2 = '        stopParse();' + L + '        initParseLoadFound();'
+    if t.count(a2) != 1:
+        fail('解析缓存锚点丢失：doParse 头部（命中 %d）' % t.count(a2), 'apply_parse_cache')
+    t = t.replace(a2, '        stopParse();' + L + hit + '        initParseLoadFound();', 1)
+
+    a3 = ('                                } else {' + L
+          + '                                    playUrl(rs.getString("url"), headers);' + L
+          + '                                }')
+    if t.count(a3) != 1:
+        fail('解析缓存锚点丢失：type1 解析成功分支（命中 %d）' % t.count(a3), 'apply_parse_cache')
+    n3 = ('                                } else {' + L
+          + '                                    tkParsePut(pb, webUrl, rs.getString("url"), headers);' + L
+          + '                                    playUrl(rs.getString("url"), headers);' + L
+          + '                                }')
+    t = t.replace(a3, n3, 1)
+    write_text(pf, t)
+    log('解析缓存：同地址 5 分钟内直接复用解析结果（只缓存成功、失败不缓存）')
+
+def apply_proguard_cleanup():
+    """U126 清 proguard 死规则：内核已迁到 androidx.media3，旧的 com.google.android.exoplayer2
+    两条 keep/dontwarn 已无任何类引用（dex 里 0 残留），留着只会误导排障。
+    media3 各 aar 自带 consumer 混淆规则（含反射构造的 FfmpegAudioRenderer），这里只留一行 dontwarn 兜底。"""
+    L = chr(10)
+    pf = jp('app/proguard-rules.pro')
+    t = read_text(pf)
+    if 'androidx.media3' in t:
+        log('proguard 死规则：已处理，跳过')
+        return
+    old = ('# ExoPlayer' + L
+           + '-keep class com.google.android.exoplayer2.** { *; }' + L
+           + '-dontwarn com.google.android.exoplayer2.**')
+    if t.count(old) != 1:
+        fail('proguard 锚点丢失：旧 ExoPlayer keep 规则（命中 %d）' % t.count(old), 'apply_proguard_cleanup')
+    new = ('# Media3（内核已升 androidx.media3；media3 各 aar 自带 consumer 混淆规则，' + L
+           + '# 反射构造的 FfmpegAudioRenderer 等已由其 proguard.txt 用 keepclassmembers 保住，' + L
+           + '# 这里只做警告兜底，不再整包 keep，避免包体变大）' + L
+           + '-dontwarn androidx.media3.**')
+    t = t.replace(old, new, 1)
+    if 'com.google.android.exoplayer2' in t:
+        fail('proguard 仍残留旧 exoplayer2 规则', 'apply_proguard_cleanup')
+    write_text(pf, t)
+    log('proguard 死规则：旧 exoplayer2 keep/dontwarn 已替换为 media3 兜底规则')
 
 def apply_version_code():
     """versionCode 改成 UTC 日期数字（YYYYMMDD）。同日重复跑幂等。"""
@@ -6306,6 +6436,8 @@ def main():
     _step('apply_ad_default_off', apply_ad_default_off)
     _step('apply_runtime_hardening', apply_runtime_hardening)  # U120：失败原因提示 + 控制栏延迟任务清理
     _step('apply_media3_upgrade', apply_media3_upgrade)  # U122：内核 Exo 2.19.1 → Media3 1.8.0
+    _step('apply_parse_cache', apply_parse_cache)  # U125：解析结果 5 分钟缓存
+    _step('apply_proguard_cleanup', apply_proguard_cleanup)  # U126：清 exoplayer2 死规则
     _step('self_check', self_check)
     _step('audit_cross_ref', audit_cross_ref)
     print('-' * 46)
