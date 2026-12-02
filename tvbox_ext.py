@@ -26,6 +26,10 @@
 #   云端编译日志第一行会打印：脚本版本 · 总行数 · 文件指纹(前8位)
 #   同一版本号而指纹不同 = 文件被改过；指纹也不同 = 换了另一个文件
 # ============================================================================
+# U122  内核升级：ExoPlayer 2.19.1 → AndroidX Media3 1.8.0（换包名+改 6 处 API 形变），
+#       compileSdk 35 / minSdk 21，aapt2 用 build-tools 内新版；本机实编译 release 通过
+# U121  容错升级：配置内容体检（网页/错误页/空内容不算配置），坏了自动回退上次成功的缓存，
+#       点播与直播两条链路都覆盖，不再白屏
 # U120  运行时加固：配置解析失败带上原因；控制栏离开窗口时清空延迟任务队列
 # U119  按你的要求把下载器的 UA 加回来（下载按钮走的 TkDownloader 仍需普通 UA，否则部分 CDN 直接 403）
 # U118  下载器不再写 User-Agent（TK_UA 常量整段删除），只保留 Referer；
@@ -86,7 +90,7 @@ SRC = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else '.')
 DEF_URL = sys.argv[2] if len(sys.argv) > 2 else ''
 APP_NAME = (sys.argv[3] if len(sys.argv) > 3 else '').strip() or 'NZ'
 
-VER = 'VER-20261202-U120'   # 每改一次脚本必须同步这里（云端日志/排障只认它）
+VER = 'VER-20261202-U122'   # 每改一次脚本必须同步这里（云端日志/排障只认它）
 
 # ============ 固定改动清单（U117 起：不再有开关，全部写死）============
 # 下面这些改动每次都无条件执行，生成结果与 U116 全开时完全一致：
@@ -5060,6 +5064,267 @@ public class TkCrash implements Thread.UncaughtExceptionHandler {
 '''
 
 
+MEDIA3_VER = '1.8.0'
+MEDIA3_FFMPEG = '1.8.0+1'
+
+_M3_DEPS_OLD = (
+    '    api "com.google.android.exoplayer:exoplayer-core:2.19.1"\n'
+    '    api "org.jellyfin.exoplayer:exoplayer-ffmpeg-extension:2.19.1+1"\n'
+    '    api "com.google.android.exoplayer:exoplayer-ui:2.19.1"\n'
+    '    api "com.google.android.exoplayer:exoplayer-dash:2.19.1"\n'
+    '    api "com.google.android.exoplayer:exoplayer-hls:2.19.1"\n'
+    '    api "com.google.android.exoplayer:exoplayer-rtsp:2.19.1"\n'
+    '    api "com.google.android.exoplayer:exoplayer-datasource:2.19.1"\n'
+    '    api "com.google.android.exoplayer:extension-rtmp:2.19.1"'
+)
+
+_M3_DEPS_NEW = (
+    '    api "androidx.media3:media3-exoplayer:%s"\n'
+    '    api "org.jellyfin.media3:media3-ffmpeg-decoder:%s"\n'
+    '    api "androidx.media3:media3-ui:%s"\n'
+    '    api "androidx.media3:media3-exoplayer-dash:%s"\n'
+    '    api "androidx.media3:media3-exoplayer-hls:%s"\n'
+    '    api "androidx.media3:media3-exoplayer-rtsp:%s"\n'
+    '    api "androidx.media3:media3-datasource:%s"\n'
+    '    api "androidx.media3:media3-datasource-rtmp:%s"'
+) % ((MEDIA3_VER, MEDIA3_FFMPEG) + (MEDIA3_VER,) * 6)
+
+# 旧包名后缀 → 新全限定名。顺序在运行期按长度倒序，避免 source.* 抢先命中 source.hls.*
+_M3_PKG_MAP = [
+    ('C', 'androidx.media3.common.C'),
+    ('PlaybackException', 'androidx.media3.common.PlaybackException'),
+    ('PlaybackParameters', 'androidx.media3.common.PlaybackParameters'),
+    ('Format', 'androidx.media3.common.Format'),
+    ('ParserException', 'androidx.media3.common.ParserException'),
+    ('MediaItem', 'androidx.media3.common.MediaItem'),
+    ('Player', 'androidx.media3.common.Player'),
+    ('Tracks', 'androidx.media3.common.Tracks'),
+    ('RenderersFactory', 'androidx.media3.exoplayer.RenderersFactory'),
+    ('Renderer', 'androidx.media3.exoplayer.Renderer'),
+    ('LoadControl', 'androidx.media3.exoplayer.LoadControl'),
+    ('DefaultLoadControl', 'androidx.media3.exoplayer.DefaultLoadControl'),
+    ('DefaultRenderersFactory', 'androidx.media3.exoplayer.DefaultRenderersFactory'),
+    ('SimpleExoPlayer', 'androidx.media3.exoplayer.ExoPlayer'),
+    ('video.VideoSize', 'androidx.media3.common.VideoSize'),
+    ('text.CueGroup', 'androidx.media3.common.text.CueGroup'),
+    ('text.Cue', 'androidx.media3.common.text.Cue'),
+    ('text.TextOutput', 'androidx.media3.exoplayer.text.TextOutput'),
+    ('util.UriUtil', 'androidx.media3.common.util.UriUtil'),
+    ('util.Util', 'androidx.media3.common.util.Util'),
+    ('util.TimestampAdjuster', 'androidx.media3.common.util.TimestampAdjuster'),
+    ('util.MimeTypes', 'androidx.media3.common.util.MimeTypes'),
+    ('util.Assertions', 'androidx.media3.common.util.Assertions'),
+    ('util.Clock', 'androidx.media3.common.util.Clock'),
+    ('util.EventLogger', 'androidx.media3.exoplayer.util.EventLogger'),
+    ('extractor.ExtractorOutput', 'androidx.media3.extractor.ExtractorOutput'),
+    ('extractor.ExtractorInput', 'androidx.media3.extractor.ExtractorInput'),
+    ('decoder.DecoderCounters', 'androidx.media3.exoplayer.DecoderCounters'),
+    ('database.ExoDatabaseProvider', 'androidx.media3.database.StandaloneDatabaseProvider'),
+    ('analytics.DefaultAnalyticsCollector', 'androidx.media3.exoplayer.analytics.DefaultAnalyticsCollector'),
+    ('analytics.PlayerId', 'androidx.media3.exoplayer.analytics.PlayerId'),
+    ('trackselection.MappingTrackSelector', 'androidx.media3.exoplayer.trackselection.MappingTrackSelector'),
+    ('trackselection.DefaultTrackSelector', 'androidx.media3.exoplayer.trackselection.DefaultTrackSelector'),
+    ('trackselection.TrackSelector', 'androidx.media3.exoplayer.trackselection.TrackSelector'),
+    ('source.MediaSource', 'androidx.media3.exoplayer.source.MediaSource'),
+    ('source.TrackGroupArray', 'androidx.media3.exoplayer.source.TrackGroupArray'),
+    ('source.TrackGroup', 'androidx.media3.common.TrackGroup'),
+    ('source.ProgressiveMediaSource', 'androidx.media3.exoplayer.source.ProgressiveMediaSource'),
+    ('source.DefaultMediaSourceFactory', 'androidx.media3.exoplayer.source.DefaultMediaSourceFactory'),
+    ('source.rtsp.RtspMediaSource', 'androidx.media3.exoplayer.rtsp.RtspMediaSource'),
+    ('source.dash.DashMediaSource', 'androidx.media3.exoplayer.dash.DashMediaSource'),
+    ('source.hls.HlsMediaSource', 'androidx.media3.exoplayer.hls.HlsMediaSource'),
+    ('source.hls.HlsMediaChunkExtractor', 'androidx.media3.exoplayer.hls.HlsMediaChunkExtractor'),
+    ('source.hls.HlsExtractorFactory', 'androidx.media3.exoplayer.hls.HlsExtractorFactory'),
+    ('upstream.HttpDataSource', 'androidx.media3.datasource.HttpDataSource'),
+    ('upstream.HttpUtil', 'androidx.media3.datasource.HttpUtil'),
+    ('upstream.TransferListener', 'androidx.media3.datasource.TransferListener'),
+    ('upstream.DefaultBandwidthMeter', 'androidx.media3.exoplayer.upstream.DefaultBandwidthMeter'),
+    ('upstream.DataSourceException', 'androidx.media3.datasource.DataSourceException'),
+    ('upstream.DataSource', 'androidx.media3.datasource.DataSource'),
+    ('upstream.DataSpec', 'androidx.media3.datasource.DataSpec'),
+    ('upstream.BaseDataSource', 'androidx.media3.datasource.BaseDataSource'),
+    ('upstream.DefaultDataSourceFactory', 'androidx.media3.datasource.DefaultDataSourceFactory'),
+    ('upstream.LoadErrorHandlingPolicy', 'androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy'),
+    ('upstream.DefaultLoadErrorHandlingPolicy', 'androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy'),
+    ('upstream.cache.SimpleCache', 'androidx.media3.datasource.cache.SimpleCache'),
+    ('upstream.cache.LeastRecentlyUsedCacheEvictor', 'androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor'),
+    ('upstream.cache.CacheDataSource', 'androidx.media3.datasource.cache.CacheDataSource'),
+    ('upstream.cache.Cache', 'androidx.media3.datasource.cache.Cache'),
+    ('ui.SubtitleView', 'androidx.media3.ui.SubtitleView'),
+    ('ext.rtmp.RtmpDataSourceFactory', 'androidx.media3.datasource.rtmp.RtmpDataSourceFactory'),
+]
+
+
+def _m3_aapt2():
+    """找一个新版 aapt2：Media3 要 compileSdk 35，AGP 自带的老 aapt2 读不了 35 的资源表。
+    优先 ANDROID_HOME/build-tools 下版本号最大的那个。找不到返回空串（交给 AGP 自己处理）。"""
+    sdk_list = [os.environ.get('ANDROID_HOME') or '', os.environ.get('ANDROID_SDK_ROOT') or '',
+                '/usr/local/lib/android/sdk', os.path.expanduser('~/Android/Sdk'),
+                os.path.expanduser('~/android-sdk')]
+    cands = []
+    for sdk in sdk_list:
+        bt = os.path.join(sdk, 'build-tools') if sdk else ''
+        if not bt or not os.path.isdir(bt):
+            continue
+        for d in os.listdir(bt):
+            exe = os.path.join(bt, d, 'aapt2')
+            if os.path.isfile(exe):
+                key = [int(x) for x in re.findall(r'\d+', d)[:3]] or [0]
+                cands.append((key, exe))
+    if not cands:
+        return ''
+    cands.sort()
+    return cands[-1][1]
+
+
+def apply_media3_upgrade():
+    """U122 内核升级：ExoPlayer 2.19.1 → AndroidX Media3 1.8.0。
+
+    为什么升：com.google.android.exoplayer2 的 2.19.1 是 2.x 末版，官方已停更；
+    Media3 是同一套播放器的继任包（换包名 + 持续修 bug），HLS 切片容错、字幕、
+    解码、缓冲策略都还在维护。本步做四件事：
+      1) 换依赖坐标 + compileSdk 33→35（Media3 1.8 的硬要求）
+      2) 全量改包名 com.google.android.exoplayer2.* → androidx.media3.*（不改业务逻辑）
+      3) 修 6 处 API 形变：Builder 参数顺序、Rtmp/DefaultDataSource 工厂写法、
+         DecoderCounters/MimeTypes 位置、ExoDatabaseProvider 改名
+      4) 指定新版 aapt2，避免 AGP 7.2 自带的老 aapt2 读不了 SDK 35 资源表
+    代价：Media3 最低 Android 5.0，minSdk 19→21（4.4 老盒子不再支持）。
+    """
+    # 1) 依赖坐标
+    p = jp('player/build.gradle')
+    t = read_text(p)
+    if 'androidx.media3:media3-exoplayer' in t:
+        log('Media3：依赖已是 media3，跳过')
+    else:
+        if _M3_DEPS_OLD not in t:
+            fail('Media3 依赖锚点丢失：player/build.gradle 的 exoplayer 八行', 'apply_media3_upgrade')
+        write_text(p, t.replace(_M3_DEPS_OLD, _M3_DEPS_NEW, 1))
+        log('Media3：依赖 → media3 %s / jellyfin ffmpeg %s' % (MEDIA3_VER, MEDIA3_FFMPEG))
+
+    # 2) compileSdk 35（app 与 player 必须；pyramid/quickjs 不碰）
+    for f in ('app/build.gradle', 'player/build.gradle'):
+        fp = jp(f)
+        t = read_text(fp)
+        if 'compileSdkVersion 35' in t:
+            continue
+        if 'compileSdkVersion 33' not in t:
+            fail('Media3 锚点丢失：%s 里没有 compileSdkVersion 33' % f, 'apply_media3_upgrade')
+        write_text(fp, t.replace('compileSdkVersion 33', 'compileSdkVersion 35', 1))
+        log('Media3：%s compileSdk 33 → 35' % f)
+
+    # 3) minSdk 19 → 21（Media3 1.8 声明 minSdk 21，19 会在清单合并处直接失败）
+    bumped = 0
+    for f in ('app/build.gradle', 'player/build.gradle'):
+        fp = jp(f)
+        t = read_text(fp)
+        n = t.count('minSdkVersion 19')
+        if n:
+            write_text(fp, t.replace('minSdkVersion 19', 'minSdkVersion 21'))
+            bumped += n
+    log('Media3：minSdk 19 → 21 共 %d 处（4.4 老盒子不再支持）' % bumped)
+
+    # 4) 包名全量迁移
+    pkg = sorted([('com.google.android.exoplayer2.' + k, v) for k, v in _M3_PKG_MAP], key=lambda x: -len(x[0]))
+    files = 0
+    for dp, dns, fns in os.walk(SRC):
+        if os.sep + 'build' + os.sep in dp + os.sep:
+            continue
+        for fn in fns:
+            if not fn.endswith('.java'):
+                continue
+            fp = os.path.join(dp, fn)
+            s = read_text(fp)
+            if 'com.google.android.exoplayer2.' not in s:
+                continue
+            for old, new in pkg:
+                s = s.replace(old, new)
+            write_text(fp, s)
+            files += 1
+    log('Media3：包名迁移 %d 个 java 文件' % files)
+
+    def sub1(rel, old, new, tag):
+        fp = jp(rel)
+        t = read_text(fp)
+        if old not in t:
+            if new in t:
+                return False
+            fail('Media3 形变锚点丢失：%s' % tag, 'apply_media3_upgrade')
+        write_text(fp, t.replace(old, new, 1))
+        return True
+
+    EMP = 'player/src/main/java/xyz/doikki/videoplayer/exo/ExoMediaPlayer.java'
+    EMS = 'player/src/main/java/xyz/doikki/videoplayer/exo/ExoMediaSourceHelper.java'
+    APP = 'app/src/main/java/com/github/tvbox/osc/player/ExoPlayer.java'
+
+    # 5-1 SimpleExoPlayer 类型名并入 ExoPlayer
+    t = read_text(jp(EMP))
+    if 'SimpleExoPlayer' in t:
+        write_text(jp(EMP), t.replace('SimpleExoPlayer', 'ExoPlayer'))
+        log('Media3：SimpleExoPlayer → ExoPlayer（player 侧）')
+
+    # 5-2 BandwidthMeter 在 media3 挪到了 exoplayer.upstream
+    sub1(EMP, 'import androidx.media3.datasource.DefaultBandwidthMeter;',
+         'import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter;', 'BandwidthMeter 包名')
+
+    # 5-3 Builder 参数顺序：2.x 是 (…, TrackSelector, MediaSource.Factory, …)，media3 反过来了
+    sub1(EMP,
+         '                mTrackSelector == null ? mTrackSelector = new DefaultTrackSelector(mAppContext) : mTrackSelector,\n'
+         '                new DefaultMediaSourceFactory(mAppContext),',
+         '                new DefaultMediaSourceFactory(mAppContext),\n'
+         '                mTrackSelector == null ? mTrackSelector = new DefaultTrackSelector(mAppContext) : mTrackSelector,',
+         'Builder 参数顺序')
+
+    # 5-4 RTMP 工厂：RtmpDataSourceFactory → RtmpDataSource.Factory
+    sub1(EMS, 'import androidx.media3.datasource.rtmp.RtmpDataSourceFactory;',
+         'import androidx.media3.datasource.rtmp.RtmpDataSource;', 'Rtmp 导入')
+    sub1(EMS, 'new RtmpDataSourceFactory(null)', 'new RtmpDataSource.Factory()', 'Rtmp 构造')
+
+    # 5-5 DefaultDataSourceFactory 在 media3 里改成了 DefaultDataSource.Factory
+    sub1(EMS, 'new androidx.media3.datasource.DefaultDataSourceFactory(mAppContext, getHttpDataSourceFactory())',
+         'new androidx.media3.datasource.DefaultDataSource.Factory(mAppContext, getHttpDataSourceFactory())',
+         'DefaultDataSource 工厂')
+    t = read_text(jp(EMS))
+    if 'import androidx.media3.datasource.DefaultDataSourceFactory;' in t:
+        write_text(jp(EMS), t.replace('import androidx.media3.datasource.DefaultDataSourceFactory;',
+                                      'import androidx.media3.datasource.DefaultDataSource;'))
+
+    # 5-6 缓存库 ExoDatabaseProvider → StandaloneDatabaseProvider
+    sub1(EMS, 'new ExoDatabaseProvider(', 'new StandaloneDatabaseProvider(', '数据库提供者')
+
+    # 5-7 主工程侧两处类位置变化
+    sub1(APP, 'import androidx.media3.decoder.DecoderCounters;',
+         'import androidx.media3.exoplayer.DecoderCounters;', 'DecoderCounters 包名')
+    sub1(APP, 'import androidx.media3.common.util.MimeTypes;',
+         'import androidx.media3.common.MimeTypes;', 'MimeTypes 包名')
+
+    # 6) aapt2 覆盖（SDK 35 资源表必需，否则报 RES_TABLE_TYPE_TYPE entry offsets overlap）
+    aapt2 = _m3_aapt2()
+    gp = jp('gradle.properties')
+    t = read_text(gp) if os.path.isfile(gp) else ''
+    keep = [ln for ln in t.splitlines() if not ln.startswith('android.aapt2FromMavenOverride')]
+    if aapt2:
+        keep.append('android.aapt2FromMavenOverride=' + aapt2)
+        log('Media3：aapt2 用 %s' % aapt2)
+    else:
+        log('Media3：!! 没找到 build-tools 里的 aapt2，SDK 35 资源编译可能失败')
+    write_text(gp, '\n'.join(keep).rstrip('\n') + '\n')
+
+    # 7) 收尾：不该再有任何旧包名
+    left = []
+    for dp, dns, fns in os.walk(SRC):
+        if os.sep + 'build' + os.sep in dp + os.sep:
+            continue
+        for fn in fns:
+            if fn.endswith('.java'):
+                fp = os.path.join(dp, fn)
+                if 'com.google.android.exoplayer2.' in read_text(fp):
+                    left.append(fp)
+    if left:
+        fail('Media3 迁移不干净，仍有旧包名：%s' % '、'.join(os.path.basename(x) for x in left[:5]),
+             'apply_media3_upgrade')
+    log('Media3：旧包名已清零，内核 = Media3 %s（+ jellyfin ffmpeg %s）' % (MEDIA3_VER, MEDIA3_FFMPEG))
+
+
 def apply_version_code():
     """versionCode 改成 UTC 日期数字（YYYYMMDD）。同日重复跑幂等。"""
     g = jp('app/build.gradle')
@@ -5407,6 +5672,76 @@ def apply_runtime_hardening():
         log('配置解析失败：提示里带上了异常类型与原因')
     else:
         log('  = 配置失败原因提示已存在，跳过')
+
+    # ---- 3) 配置内容体检：源返回网页/错误页/空内容时，自动回退上次成功的缓存 ----
+    a2 = read_text(ac)
+    if 'tkConfigOk' not in a2:
+        helper = ('    /** tkConfigOk：拿回来的东西是不是一份配置。网页、错误页、空内容、被截断的 JSON 都不算。 */' + L +
+                  '    private static boolean tkConfigOk(String body) {' + L +
+                  '        if (body == null) return false;' + L +
+                  '        String s = body.trim();' + L +
+                  '        if (s.length() < 2) return false;' + L +
+                  "        return s.charAt(0) == '{' && s.charAt(s.length() - 1) == '}';" + L +
+                  '    }' + L + L)
+        anchor_h = '    private interface ConfigFetchCallback {'
+        if a2.count(anchor_h) != 1:
+            fail('配置体检 helper 锚点丢失', 'apply_runtime_hardening')
+        a2 = a2.replace(anchor_h, helper + anchor_h, 1)
+
+        # 点播配置
+        old1 = ('            public void success(String json) {' + L +
+                '                try {' + L +
+                '//                            LOG.longI("echo-ConfigJson", json);')
+        if a2.count(old1) != 1:
+            fail('点播配置 success 锚点丢失', 'apply_runtime_hardening')
+        new1 = ('            public void success(String json) {' + L +
+                '                try {' + L +
+                '                    // tkBadConfig：源返回的不是配置（网页/错误页/空内容）→ 优先用上次成功的缓存，不白屏' + L +
+                '                    if (!tkConfigOk(json)) {' + L +
+                '                        if (cache.exists()) {' + L +
+                '                            try {' + L +
+                '                                String tkCached = readConfigFile(cache);' + L +
+                '                                clearApiLinesIfUnmatched(apiUrl);' + L +
+                '                                parseJson(apiUrl, tkCached);' + L +
+                '                                callback.success();' + L +
+                '                                return;' + L +
+                '                            } catch (Throwable ignored) {}' + L +
+                '                        }' + L +
+                '                        callback.error("源返回的不是配置（网页/错误页/空内容），订阅地址可能失效");' + L +
+                '                        return;' + L +
+                '                    }' + L +
+                '//                            LOG.longI("echo-ConfigJson", json);')
+        a2 = a2.replace(old1, new1, 1)
+
+        # 直播配置
+        old2 = ('            public void success(String json) {' + L +
+                '                try {' + L +
+                '                    parseLiveConfigContent(liveApiUrl, json);')
+        if a2.count(old2) != 1:
+            fail('直播配置 success 锚点丢失', 'apply_runtime_hardening')
+        new2 = ('            public void success(String json) {' + L +
+                '                try {' + L +
+                '                    // tkBadLive：直播配置同样先体检，坏了就用上次缓存' + L +
+                '                    if (!tkConfigOk(json)) {' + L +
+                '                        if (live_cache.exists()) {' + L +
+                '                            try {' + L +
+                '                                parseLiveConfigContent(liveApiUrl, live_cache);' + L +
+                '                                if (hasLiveConfigResult()) {' + L +
+                '                                    loadedLiveConfigUrl = liveApiUrl;' + L +
+                '                                    callback.success();' + L +
+                '                                    return;' + L +
+                '                                }' + L +
+                '                            } catch (Throwable ignored) {}' + L +
+                '                        }' + L +
+                '                        callback.error("直播源返回的不是配置（网页/错误页/空内容）");' + L +
+                '                        return;' + L +
+                '                    }' + L +
+                '                    parseLiveConfigContent(liveApiUrl, json);')
+        a2 = a2.replace(old2, new2, 1)
+        write_text(ac, a2)
+        log('配置体检：内容不是 JSON 时自动回退上次缓存（点播 + 直播）')
+    else:
+        log('  = 配置体检已存在，跳过')
 
     # ---- 2) 控制栏退出时清空延迟任务 ----
     vc = jp(VOD)
@@ -5915,7 +6250,7 @@ def main():
     print('=' * 78)
     print('*** 脚本版本 %s ***' % _self_fingerprint())
     print('=' * 78)
-    print('=== 底部菜单：图标 %s / 汉字 %s / 结构对齐 / 不动内核 ===' % (ICON_SIZE, TEXT_SIZE))
+    print('=== 底部菜单：图标 %s / 汉字 %s / 结构对齐 / 内核 Media3 ===' % (ICON_SIZE, TEXT_SIZE))
     print('源码：', SRC)
     if not os.path.isdir(SRC):
         fail('源码目录不存在或不是目录：%s' % SRC)
@@ -5970,6 +6305,7 @@ def main():
     _step('apply_tune_play', apply_tune_play)  # 30：IJK 线程 + 地址来源提示
     _step('apply_ad_default_off', apply_ad_default_off)
     _step('apply_runtime_hardening', apply_runtime_hardening)  # U120：失败原因提示 + 控制栏延迟任务清理
+    _step('apply_media3_upgrade', apply_media3_upgrade)  # U122：内核 Exo 2.19.1 → Media3 1.8.0
     _step('self_check', self_check)
     _step('audit_cross_ref', audit_cross_ref)
     print('-' * 46)
