@@ -28,6 +28,11 @@
 # ============================================================================
 # U129  MPV 内核：画面比例交给 MeasureHelper（keepaspect=no，裁剪/填充/16:9/原始 全部生效）；网速读 cache-speed，不再 0bps
 # U135  直播内核也支持 MPV（解码列表第 4 项 + 低延迟直播参数）
+# U143  自动内核：界面只剩「自动」，默认 EXO（起播快），失败自动换 MPV 并记住这条源（P2P/荐片不受影响）
+# U142  内核合一：内置只留 MPV，IJK 连库带类型整体下线（-26MB），EXO 转隐形兜底；列表/循环/老配置全部归一（P2P 与荐片不走内核，未受影响）
+# U141  MPV 稳定性：起播失败两次自救（退软解 → 重建降 vo=gpu → 才报错）；实例释放后留 10s 复用，切集/切内核不重建 gpu 上下文
+# U140  切内核保留播放位置（不再从 0 重来）
+# U139  MPV 手感：网速每轮刷新、sub-text 按需读、cache-pause 关掉提速
 # U138  底栏「详情」保留并补图标
 # U137  竖屏画面 contain 居中 + 竖屏 9 格钉死（按钮不再被刷出）
 # U136  底栏固定（清外来按钮+占位不跳）；IJK 库探测兜底；外播回落 EXO
@@ -111,7 +116,7 @@ SRC = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else '.')
 DEF_URL = sys.argv[2] if len(sys.argv) > 2 else ''
 APP_NAME = (sys.argv[3] if len(sys.argv) > 3 else '').strip() or 'NZ'
 
-VER = 'VER-20261203-U138'   # 每改一次脚本必须同步这里（云端日志/排障只认它）
+VER = 'VER-20261203-U143'   # 每改一次脚本必须同步这里（云端日志/排障只认它）
 
 # ============ 固定改动清单（U117 起：不再有开关，全部写死）============
 # 下面这些改动每次都无条件执行，生成结果与 U116 全开时完全一致：
@@ -6731,7 +6736,7 @@ def apply_ui_unify():
     # ① VodController 按钮显隐
     vc = jp('app/src/main/java/com/github/tvbox/osc/player/controller/VodController.java')
     t = read_text(vc)
-    if 'mPlayerIJKBtn.setVisibility((playerType == 1 || playerType == 3)' in t:
+    if 'mPlayerIJKBtn.setVisibility((playerType == 1 || playerType == 3)' in t or '(playerType >= 1 && playerType <= 4)' in t:
         log('   = 播放页控件（按钮显隐）已统一，跳过')
     else:
         a = '            mPlayerIJKBtn.setVisibility(playerType == 1 ? VISIBLE : GONE);'
@@ -7068,6 +7073,7 @@ def apply_detail_button():
                     + '    android:viewportHeight="24">' + L
                     + '    <path' + L
                     + '        android:fillColor="#FFFFFF"' + L
+                    + '        android:fillType="evenOdd"' + L
                     + '        android:pathData="M6.2,3h8.6l5,5v12.2a0.8,0.8 0 0 1 -0.8,0.8H6.2a0.8,0.8 0 0 1 -0.8,-0.8V3.8a0.8,0.8 0 0 1 0.8,-0.8zM14,4.6V9h4.4L14,4.6zM8.4,11.6h7.6v1.5H8.4zM8.4,14.6h7.6v1.5H8.4zM8.4,17.6h4.8v1.5H8.4z"/>' + L
                     + '</vector>' + L))
 
@@ -7144,6 +7150,762 @@ def apply_detail_button():
 
     write_text(vc, t)
     log('   + 底栏「详情」保留并补图标（ZX推送照旧删）')
+
+
+def apply_mpv_smooth():
+    """MPV 三处手感修正（不动其它内核）：
+
+    1) 右上角网速「切过去就不动」：原来 `if (bps > 0) mSpeedBps = bps;` ——
+       只要 cache-speed 掉到 0，或者一开始取不到，就永远停在旧值上，显示像冻结。
+       改成每轮都赋值（0 也写），并且 getTcpSpeed() 现场取值 + 进程流量兜底，
+       谁调都是新鲜读数。
+    2) 卡顿：每 500ms 都去读一次 `sub-text`（libass 要解析整条字幕），
+       内嵌字幕没开的时候纯属白烧 CPU。改成只在开了内嵌字幕时才读。
+    3) 起播慢：cache-pause 默认会让画面等缓冲，点播又设了 cache-secs=20，
+       体感就是「点了半天不动」。关掉 cache-pause，预读降到 8s。
+    """
+    L = chr(10)
+    mp = jp('app/src/main/java/com/github/tvbox/osc/player/MpvKernelPlayer.java')
+    t = read_text(mp)
+
+    # ① 网速每轮刷新
+    a = ('                    if (bps > 0) mSpeedBps = bps;' + L)
+    if a in t:
+        t = t.replace(a, '                    mSpeedBps = bps;   // tk：0 也写，别停在旧值上' + L, 1)
+        log('   + MPV 网速：每轮刷新（不再冻结在旧值）')
+    else:
+        log('   = MPV 网速已是每轮刷新，跳过')
+
+    # ② getTcpSpeed 现场取值
+    a = ('    public long getTcpSpeed() {' + L + '        return mSpeedBps;' + L + '    }')
+    if a in t:
+        t = t.replace(a, ('    public long getTcpSpeed() {' + L
+                          + '        try {' + L
+                          + '            Double cs = MPVLib.getPropertyDouble("cache-speed");' + L
+                          + '            if (cs != null && cs > 0) return (long) (double) cs;' + L
+                          + '        } catch (Throwable ignored) {' + L
+                          + '        }' + L
+                          + '        long n = 0L;' + L
+                          + '        try {' + L
+                          + '            n = PlayerUtils.getNetSpeed(mAppContext);' + L
+                          + '        } catch (Throwable ignored) {' + L
+                          + '        }' + L
+                          + '        return n > 0 ? n : mSpeedBps;' + L
+                          + '    }'), 1)
+        log('   + MPV 网速：getTcpSpeed 现场取值 + 进程流量兜底')
+
+    # ③ 内嵌字幕没开就不读 sub-text
+    a = ('                    String st = getStrProp("sub-text");' + L
+         + '                    if (st == null) st = "";' + L
+         + '                    if (!st.equals(mSubText)) {')
+    if a in t:
+        t = t.replace(a, ('                    if (mEmbeddedSub) {   // tk：没开内嵌字幕就不去解析，省 CPU' + L
+                          + '                    String st = getStrProp("sub-text");' + L
+                          + '                    if (st == null) st = "";' + L
+                          + '                    if (!st.equals(mSubText)) {'), 1)
+        # 补右括号：原块结束在 mMain.post(...) 之后
+        b = ('                        });' + L
+             + '                    }' + L
+             + '                } catch (Throwable ignored) {' + L
+             + '                }' + L
+             + '                pollVideoSize();')
+        if b in t:
+            t = t.replace(b, ('                        });' + L
+                              + '                    }' + L
+                              + '                    }' + L
+                              + '                } catch (Throwable ignored) {' + L
+                              + '                }' + L
+                              + '                pollVideoSize();'), 1)
+            log('   + MPV 卡顿：sub-text 只在开内嵌字幕时读')
+        else:
+            fail('MPV 卡顿锚点丢失：tick 收尾', 'apply_mpv_smooth')
+    else:
+        log('   = MPV sub-text 已是按需读，跳过')
+
+    # ④ 起播提速
+    a = ('                opt("cache", "yes");' + L
+         + '                opt("cache-secs", "20");')
+    if a in t:
+        t = t.replace(a, ('                opt("cache", "yes");' + L
+                          + '                opt("cache-pause", "no");        // tk：不等缓冲，点了就出画面' + L
+                          + '                opt("demuxer-readahead-secs", "8");' + L
+                          + '                opt("cache-secs", "20");'), 1)
+        log('   + MPV 起播：关掉 cache-pause，预读 8s')
+    else:
+        log('   = MPV 起播参数已调过，跳过')
+
+    write_text(mp, t)
+
+
+def apply_switch_keep_pos():
+    """切内核不再从头开始：切之前记下播放位置，重新起播后 seek 回去。
+    原来切内核 = release + 重新 setDataSource，一定从 0 起，体感就是「切一下白等几秒」。
+    只做一件事：position > 3s 才记（短线/刚点是没必要），起播回调里恢复一次就清掉。"""
+    L = chr(10)
+    pf = jp('app/src/main/java/com/github/tvbox/osc/ui/fragment/PlayFragment.java')
+    t = read_text(pf)
+    if 'tkResumePos' in t:
+        log('   = 切内核保留进度已存在，跳过')
+        return
+
+    # ① 字段
+    a = '    private boolean hasAutoSwitchedPlayer = false;'
+    if t.count(a) != 1:
+        fail('切内核锚点丢失：字段位', 'apply_switch_keep_pos')
+    t = t.replace(a, a + L + '    private long tkResumePos = 0L;   // tk：切内核前的位置', 1)
+
+    # ② 切之前记位置
+    a = ('            public void replay(boolean replay) {' + L
+         + '                autoRetryCount = 0;' + L
+         + '                hasAutoSwitchedPlayer = false;' + L
+         + '                triedLineFlags.clear();')
+    if t.count(a) != 1:
+        fail('切内核锚点丢失：replay', 'apply_switch_keep_pos')
+    t = t.replace(a, a + L
+                  + '                try {' + L
+                  + '                    if (mVideoView != null && mVideoView.getCurrentPosition() > 3000) {' + L
+                  + '                        tkResumePos = mVideoView.getCurrentPosition();' + L
+                  + '                    }' + L
+                  + '                } catch (Throwable ignored) {' + L
+                  + '                }', 1)
+
+    # ③ 起播后恢复
+    a = ('            public void prepared() {' + L
+         + '                initSubtitleView();' + L
+         + '                if (mVideoView != null) mVideoView.prepared();' + L
+         + '                startDanmuIfReady();')
+    if t.count(a) != 1:
+        fail('切内核锚点丢失：prepared', 'apply_switch_keep_pos')
+    t = t.replace(a, a + L
+                  + '                if (tkResumePos > 0 && mVideoView != null) {' + L
+                  + '                    try {' + L
+                  + '                        mVideoView.seekTo((int) tkResumePos);' + L
+                  + '                    } catch (Throwable ignored) {' + L
+                  + '                    }' + L
+                  + '                    tkResumePos = 0L;' + L
+                  + '                }', 1)
+
+    write_text(pf, t)
+    log('   + 切内核：保留播放位置，起播后自动 seek 回去')
+
+
+def apply_mpv_stable():
+    """MPV 稳定性自救（不动内核版本、不动构建链，只在适配层补回退与复用）：
+
+    1) 起播失败不再直接判死：15s 看门到点先退软解重载一次，仍失败就整实例重建并降
+       `vo=gpu`（gpu-next 在部分机型/驱动上出不来图），两次都失败才回退 EXO。
+    2) 实例复用：libmpv 全局只有一份，原来 release() 立刻 destroy()，切集/切内核每次都要
+       重建 gpu 渲染上下文（1~2 秒黑屏就是它）。改成释放后留 10s，期间有新播放就直接接管，
+       只改运行期可改的参数（解码方式/缓存/UA），vo、ao 保持不动。
+    3) 失败重试的次数有上限（每路片源最多两次），不会变成无限重载。
+    """
+    L = chr(10)
+    mp = jp('app/src/main/java/com/github/tvbox/osc/player/MpvKernelPlayer.java')
+    t = read_text(mp)
+    if 'tkStableRetry' in t:
+        log('   = MPV 稳定性自救已存在，跳过')
+        return
+
+    # ① 自救状态字段
+    a = '    private volatile String mSubText = "";'
+    if t.count(a) != 1:
+        fail('MPV 稳定性锚点丢失：字段位', 'apply_mpv_stable')
+    t = t.replace(a, a + L
+                  + L
+                  + '    // tk：稳定性自救状态（退软解 → 重建降 vo=gpu → 放弃），正常路径不经过' + L
+                  + '    private int mStableStep = 0;' + L
+                  + '    private boolean mForceSoftHw = false;' + L
+                  + '    private boolean mForceGpuVo = false;' + L
+                  + '    private boolean mReiniting = false;' + L
+                  + '    private String mLastUrl = null;' + L
+                  + '    private Map<String, String> mLastHeaders = null;' + L
+                  + '    private Surface mLastSurface = null;', 1)
+
+    # ② 实例池静态量
+    a = '    private void opt(String key, String value) {'
+    if t.count(a) != 1:
+        fail('MPV 稳定性锚点丢失：opt', 'apply_mpv_stable')
+    t = t.replace(a, ('    // tk：实例池 —— libmpv 全局只有一份，释放后留 10s 给下一次播放复用' + L
+                      + '    private static boolean sLibAlive = false;' + L
+                      + '    private static Runnable sIdleDestroy = null;' + L
+                      + '    private static final Handler sPoolHandler = new Handler(Looper.getMainLooper());' + L
+                      + '    private static final long IDLE_KEEP_MS = 10000L;' + L
+                      + L
+                      + a), 1)
+
+    # ③ vo / hwdec 支持降级
+    a = '            opt("vo", "gpu-next");'
+    if t.count(a) != 1:
+        fail('MPV 稳定性锚点丢失：vo', 'apply_mpv_stable')
+    t = t.replace(a, '            opt("vo", mForceGpuVo ? "gpu" : "gpu-next");   // tk：降级后固定 gpu', 1)
+
+    a = '            opt("hwdec", tkSoft ? "no" : "mediacodec");'
+    if t.count(a) != 1:
+        fail('MPV 稳定性锚点丢失：hwdec', 'apply_mpv_stable')
+    t = t.replace(a, '            opt("hwdec", (tkSoft || mForceSoftHw) ? "no" : "mediacodec");', 1)
+
+    # ④ 记住 Surface（重建实例后要贴回同一块）
+    a = ('    public void setSurface(Surface surface) {' + L
+         + '        try {' + L
+         + '            if (!mInited) return;')
+    if t.count(a) != 1:
+        fail('MPV 稳定性锚点丢失：setSurface', 'apply_mpv_stable')
+    t = t.replace(a, ('    public void setSurface(Surface surface) {' + L
+                      + '        try {' + L
+                      + '            mLastSurface = surface;   // tk：重建实例回来还得贴这块 Surface' + L
+                      + '            if (!mInited) return;'), 1)
+
+    # ⑤ 记住片源，每次新片源重置自救次数
+    a = '            if (sb.length() > 0) MPVLib.setPropertyString("http-header-fields", sb.toString());'
+    if t.count(a) != 1:
+        fail('MPV 稳定性锚点丢失：setDataSource', 'apply_mpv_stable')
+    t = t.replace(a, a + L
+                  + '            mLastUrl = path;' + L
+                  + '            mLastHeaders = headers;' + L
+                  + '            if (!mReiniting) mStableStep = 0;   // tk：每路新片源各自两次机会', 1)
+
+    # ⑥ 15s 看门到点 → 先自救，不直接报错
+    a = '            if (!mPrepared) postError();'
+    if t.count(a) != 1:
+        fail('MPV 稳定性锚点丢失：看门', 'apply_mpv_stable')
+    t = t.replace(a, '            if (!mPrepared) tkStableRetry();', 1)
+
+    # ⑦ 释放后不立刻销毁，留 10s
+    a = ('                MPVLib.removeObserver(this);' + L
+         + '                try {' + L
+         + '                    MPVLib.detachSurface();' + L
+         + '                } catch (Throwable ignored) {' + L
+         + '                }' + L
+         + '                MPVLib.destroy();')
+    if t.count(a) != 1:
+        fail('MPV 稳定性锚点丢失：release', 'apply_mpv_stable')
+    t = t.replace(a, ('                MPVLib.removeObserver(this);' + L
+                      + '                try {' + L
+                      + '                    MPVLib.detachSurface();' + L
+                      + '                } catch (Throwable ignored) {' + L
+                      + '                }' + L
+                      + '                try {' + L
+                      + '                    MPVLib.command(new String[]{"stop"});' + L
+                      + '                } catch (Throwable ignored) {' + L
+                      + '                }' + L
+                      + '                // tk：先留着不销毁，10 秒内还有新播放（切集/切内核）直接复用' + L
+                      + '                sLibAlive = true;' + L
+                      + '                tkScheduleIdleDestroy();'), 1)
+
+    # ⑧ initPlayer 开头接管池里的实例
+    a = ('    @Override' + L
+         + '    public void initPlayer() {' + L
+         + '        if (mInited) return;' + L
+         + '        if (!isSupported(mAppContext)) {')
+    if t.count(a) != 1:
+        fail('MPV 稳定性锚点丢失：initPlayer', 'apply_mpv_stable')
+    t = t.replace(a, ('    @Override' + L
+                      + '    public void initPlayer() {' + L
+                      + '        if (mInited) return;' + L
+                      + '        if (sLibAlive) {   // tk：池里还有实例，直接接管（省一次 gpu 上下文创建）' + L
+                      + '            if (sIdleDestroy != null) {' + L
+                      + '                sPoolHandler.removeCallbacks(sIdleDestroy);' + L
+                      + '                sIdleDestroy = null;' + L
+                      + '            }' + L
+                      + '            try {' + L
+                      + '                mReleased = false;' + L
+                      + '                mInited = true;' + L
+                      + '                tkApplyReuseOpts();' + L
+                      + '                MPVLib.addObserver(this);' + L
+                      + '                if (mLastSurface != null && mLastSurface.isValid()) MPVLib.attachSurface(mLastSurface);' + L
+                      + '                applyScale();' + L
+                      + '                startTick();' + L
+                      + '                return;' + L
+                      + '            } catch (Throwable t) {' + L
+                      + '                mInited = false;' + L
+                      + '            }' + L
+                      + '        }' + L
+                      + '        if (!isSupported(mAppContext)) {'), 1)
+
+    # ⑨ 新建实例后标记池里活着
+    a = '            MPVLib.create(mAppContext);'
+    if t.count(a) != 1:
+        fail('MPV 稳定性锚点丢失：create', 'apply_mpv_stable')
+    t = t.replace(a, a + L + '            sLibAlive = true;', 1)
+
+    # ⑩ 自救方法体
+    a = '    private void startTick() {'
+    if t.count(a) != 1:
+        fail('MPV 稳定性锚点丢失：startTick', 'apply_mpv_stable')
+    methods = (
+        '    /** tk：复用旧实例，只能改运行期可改的参数（vo/ao 已初始化，不能动）。 */' + L
+        + '    private void tkApplyReuseOpts() {' + L
+        + '        String tkCodec = "硬解码";' + L
+        + '        try {' + L
+        + '            tkCodec = Hawk.get(HawkConfig.IJK_CODEC, "硬解码");' + L
+        + '        } catch (Throwable ignored) {' + L
+        + '        }' + L
+        + '        boolean tkSoft = tkCodec != null && tkCodec.contains("软");' + L
+        + '        opt("hwdec", (tkSoft || mForceSoftHw) ? "no" : "mediacodec");' + L
+        + '        opt("user-agent", "okhttp/3.15");' + L
+        + '        try {' + L
+        + '            MPVLib.setPropertyString("http-header-fields", "");   // tk：别把上一集的请求头带过来' + L
+        + '        } catch (Throwable ignored) {' + L
+        + '        }' + L
+        + '        if (mLive) {' + L
+        + '            opt("cache", "no");' + L
+        + '            opt("demuxer-readahead-secs", "1");' + L
+        + '            opt("network-timeout", "10");' + L
+        + '        } else {' + L
+        + '            opt("cache", "yes");' + L
+        + '            opt("cache-pause", "no");' + L
+        + '            opt("demuxer-readahead-secs", "8");' + L
+        + '            opt("network-timeout", "15");' + L
+        + '        }' + L
+        + '    }' + L
+        + L
+        + '    private static void tkScheduleIdleDestroy() {' + L
+        + '        if (!sLibAlive) return;' + L
+        + '        if (sIdleDestroy != null) sPoolHandler.removeCallbacks(sIdleDestroy);' + L
+        + '        sIdleDestroy = new Runnable() {' + L
+        + '            @Override' + L
+        + '            public void run() {' + L
+        + '                sIdleDestroy = null;' + L
+        + '                if (!sLibAlive) return;' + L
+        + '                try {' + L
+        + '                    MPVLib.destroy();' + L
+        + '                } catch (Throwable ignored) {' + L
+        + '                }' + L
+        + '                sLibAlive = false;' + L
+        + '            }' + L
+        + '        };' + L
+        + '        sPoolHandler.postDelayed(sIdleDestroy, IDLE_KEEP_MS);' + L
+        + '    }' + L
+        + L
+        + '    /** tk：起播失败不直接判死：①退软解重载 ②重建降 vo=gpu ③才报错（共两次，不会无限重载）。 */' + L
+        + '    private void tkStableRetry() {' + L
+        + '        if (mReleased || mLastUrl == null || mStableStep >= 2) {' + L
+        + '            postError();' + L
+        + '            return;' + L
+        + '        }' + L
+        + '        mStableStep++;' + L
+        + '        mMain.removeCallbacks(mStartTimeout);' + L
+        + '        if (mStableStep == 1) {' + L
+        + '            mForceSoftHw = true;' + L
+        + '            try {' + L
+        + '                MPVLib.setPropertyString("hwdec", "no");' + L
+        + '            } catch (Throwable ignored) {' + L
+        + '            }' + L
+        + '            tkReloadLast();' + L
+        + '        } else {' + L
+        + '            tkReinitGpuVo();' + L
+        + '        }' + L
+        + '    }' + L
+        + L
+        + '    private void tkReloadLast() {' + L
+        + '        try {' + L
+        + '            mPrepared = false;' + L
+        + '            mPositionMs = 0L;' + L
+        + '            MPVLib.command(new String[]{"stop"});' + L
+        + '        } catch (Throwable ignored) {' + L
+        + '        }' + L
+        + '        mMain.postDelayed(new Runnable() {' + L
+        + '            @Override' + L
+        + '            public void run() {' + L
+        + '                if (mReleased || !mInited) return;' + L
+        + '                try {' + L
+        + '                    MPVLib.command(new String[]{"loadfile", mLastUrl, "replace"});' + L
+        + '                    mMain.postDelayed(mStartTimeout, 10000);' + L
+        + '                } catch (Throwable t) {' + L
+        + '                    postError();' + L
+        + '                }' + L
+        + '            }' + L
+        + '        }, 300);' + L
+        + '    }' + L
+        + L
+        + '    /** vo 运行期改不了，只能整实例重建；只走一次，重建成 gpu 画质略降但能出图。 */' + L
+        + '    private void tkReinitGpuVo() {' + L
+        + '        mForceGpuVo = true;' + L
+        + '        mForceSoftHw = true;' + L
+        + '        final long pos = mPositionMs;' + L
+        + '        try {' + L
+        + '            MPVLib.removeObserver(this);' + L
+        + '            try {' + L
+        + '                MPVLib.detachSurface();' + L
+        + '            } catch (Throwable ignored) {' + L
+        + '            }' + L
+        + '            MPVLib.destroy();' + L
+        + '        } catch (Throwable ignored) {' + L
+        + '        }' + L
+        + '        sLibAlive = false;' + L
+        + '        mInited = false;' + L
+        + '        mPrepared = false;' + L
+        + '        mMain.postDelayed(new Runnable() {' + L
+        + '            @Override' + L
+        + '            public void run() {' + L
+        + '                if (mReleased) return;' + L
+        + '                initPlayer();' + L
+        + '                try {' + L
+        + '                    if (mLastSurface != null && mLastSurface.isValid()) MPVLib.attachSurface(mLastSurface);' + L
+        + '                } catch (Throwable ignored) {' + L
+        + '                }' + L
+        + '                if (mLastUrl != null) {' + L
+        + '                    mReiniting = true;' + L
+        + '                    setDataSource(mLastUrl, mLastHeaders);' + L
+        + '                    mReiniting = false;' + L
+        + '                    mMain.postDelayed(new Runnable() {' + L
+        + '                        @Override' + L
+        + '                        public void run() {' + L
+        + '                            if (mPrepared && pos > 3000) seekTo(pos);' + L
+        + '                        }' + L
+        + '                    }, 1500);' + L
+        + '                }' + L
+        + '            }' + L
+        + '        }, 400);' + L
+        + '    }' + L
+        + L
+    )
+    t = t.replace(a, methods + a, 1)
+
+    write_text(mp, t)
+    log('   + MPV 稳定：起播失败两次自救（退软解 → 重建降 vo=gpu）')
+    log('   + MPV 稳定：实例 10s 复用，切集/切内核不再重建渲染上下文')
+
+
+def apply_merge_kernel():
+    """三个内核合一（U142）：内置只留 MPV 一套，IJK 连库带类型整体退役。
+
+    依据：P2P/迅雷加速根本不在 IJK 里 —— 它走 com.xunlei.downloadlib（libp2p/libxl_thunder_sdk/libxl_stat），
+    在 PlayFragment 里先把 magnet/ftp/tvbox-xg 解析成 http 地址再交给播放器，跟用哪个内核无关，
+    所以删 IJK 不会掉 P2P，也不会掉荐片(tvbox-xg)。
+
+    做三件事（不动 Java 类结构，只摘类型 + 摘库，编译面最小）：
+      1) 删 6 个 .so：libijkffmpeg / libijksdl / libijk_pl（两个 ABI 各一套，约 26MB）；
+      2) 内核列表只留 3(MPV)；1(IJK) 不再出现，老配置里的 pl=1 一律纠到 3；
+         2(EXO) 保留为「隐形兜底」——列表不显示，但 MPV 起不来时 createPlayer 仍能落到它；
+      3) 底部内核按钮单击只在内置内核之间循环（单内核=点击不再乱跳），外播仍可从长按菜单进。
+    """
+    L = chr(10)
+    player_helper = jp('app/src/main/java/com/github/tvbox/osc/util/PlayerHelper.java')
+    t = read_text(player_helper)
+    if 'tk：IJK 已并入 MPV' in t:
+        log('   = 内核合一已做过，跳过')
+        return
+
+    # ① 摘库（保留 libp2p / libxl_thunder_sdk / libxl_stat —— P2P 靠它们，不是 IJK）
+    gone = 0
+    for abi in ('arm64-v8a', 'armeabi-v7a'):
+        for so in ('libijkffmpeg.so', 'libijksdl.so', 'libijk_pl.so'):
+            p = jp('player/src/main/jniLibs/%s/%s' % (abi, so))
+            if os.path.isfile(p):
+                os.remove(p)
+                gone += 1
+    log('   + 内核合一：删掉 IJK 原生库 %d 个（FFmpeg/SDL/JNI 壳，P2P 三件套保留）' % gone)
+
+    # ② 内核列表：IJK 下线，EXO 转为隐形兜底
+    a = '            playersExist.put(1, true);'
+    if t.count(a) != 1:
+        fail('内核合一锚点丢失：exist 1', 'apply_merge_kernel')
+    t = t.replace(a, '            playersExist.put(1, false);   // tk：IJK 已并入 MPV（库已移除）', 1)
+
+    a = '            playersExist.put(2, true);'
+    if t.count(a) != 1:
+        fail('内核合一锚点丢失：exist 2', 'apply_merge_kernel')
+    t = t.replace(a, '            playersExist.put(2, false);   // tk：EXO 转隐形兜底，列表不再出现，失败时才落过去', 1)
+
+    # ③ 类型归一：老配置里的 1 直接走 3
+    a = '        if (playerType == 1 && !tvboxIjkOk()) playerType = 2;   // IJK 库加载失败，直接走 EXO'
+    if t.count(a) != 1:
+        fail('内核合一锚点丢失：wrapper 归一', 'apply_merge_kernel')
+    t = t.replace(a, '        if (playerType == 1) playerType = 3;   // tk：IJK 已并入 MPV', 1)
+
+    # ④ tvboxIjkOk 整体退役
+    a = ('    // tk：IJK 的 so 现在叫 libijk_pl.so（跟 MPV 的 libplayer.so 错开），这里真加载一次做判定' + L
+         + '    private static int tkIjkOk = -1;' + L
+         + '    public static boolean tvboxIjkOk() {' + L
+         + '        if (tkIjkOk >= 0) return tkIjkOk == 1;' + L
+         + '        boolean ok = false;' + L
+         + '        try {' + L
+         + '            System.loadLibrary("ijk_pl");' + L
+         + '            ok = true;' + L
+         + '        } catch (Throwable t1) {' + L
+         + '            try {' + L
+         + '                System.loadLibrary("player");' + L
+         + '                ok = true;' + L
+         + '            } catch (Throwable t2) {' + L
+         + '                ok = false;' + L
+         + '            }' + L
+         + '        }' + L
+         + '        tkIjkOk = ok ? 1 : 0;' + L
+         + '        return ok;' + L
+         + '    }')
+    if t.count(a) != 1:
+        fail('内核合一锚点丢失：tvboxIjkOk', 'apply_merge_kernel')
+    t = t.replace(a, ('    // tk：IJK 已并入 MPV，库也从包里移除了，任何路径都别再尝试加载' + L
+                      + '    private static int tkIjkOk = 0;' + L
+                      + '    public static boolean tvboxIjkOk() {' + L
+                      + '        return false;' + L
+                      + '    }'), 1)
+
+    # ⑤ 默认内核 2(EXO) → 3(MPV)
+    a = '        int playerType = Hawk.get(HawkConfig.PLAY_TYPE, 2);'
+    if t.count(a) != 1:
+        fail('内核合一锚点丢失：wrapper 默认值', 'apply_merge_kernel')
+    t = t.replace(a, '        int playerType = Hawk.get(HawkConfig.PLAY_TYPE, 3);   // tk：默认就是唯一内置内核', 1)
+
+    a = '        int playType = Hawk.get(HawkConfig.PLAY_TYPE, 2);'
+    if t.count(a) != 1:
+        fail('内核合一锚点丢失：updateCfg 默认值', 'apply_merge_kernel')
+    t = t.replace(a, ('        int playType = Hawk.get(HawkConfig.PLAY_TYPE, 3);' + L
+                      + '        if (playType == 1) playType = 3;   // tk：老默认值纠偏'), 1)
+    write_text(player_helper, t)
+
+    # ⑥ 点播页：老配置 pl=1 / pl=0 一律归到 MPV
+    pf = jp('app/src/main/java/com/github/tvbox/osc/ui/fragment/PlayFragment.java')
+    t = read_text(pf)
+    a = '(int)Hawk.get(HawkConfig.PLAY_TYPE, 2)'
+    if t.count(a) != 1:
+        fail('内核合一锚点丢失：点播默认值', 'apply_merge_kernel')
+    t = t.replace(a, '(int)Hawk.get(HawkConfig.PLAY_TYPE, 3)', 1)
+
+    a = ('            if (mVodPlayerCfg.optInt("pl", 2) == 0) {' + L
+         + '                mVodPlayerCfg.put("pl", 2);' + L
+         + '            }')
+    if t.count(a) != 1:
+        fail('内核合一锚点丢失：点播纠偏', 'apply_merge_kernel')
+    t = t.replace(a, ('            if (mVodPlayerCfg.optInt("pl", 3) == 0) {' + L
+                      + '                mVodPlayerCfg.put("pl", 3);' + L
+                      + '            }' + L
+                      + '            if (mVodPlayerCfg.optInt("pl", 3) == 1) {' + L
+                      + '                mVodPlayerCfg.put("pl", 3);   // tk：老配置存的 IJK 已并入 MPV' + L
+                      + '            }'), 1)
+    write_text(pf, t)
+
+    # ⑦ 直播：硬/软解码两档都落到 MPV，换核不再在 IJK/EXO 间跳
+    lm = jp('app/src/main/java/com/github/tvbox/osc/bean/LivePlayerManager.java')
+    t = read_text(lm)
+    a = '                    playerConfig.put("pl", 1);'
+    if t.count(a) != 2:
+        fail('内核合一锚点丢失：直播档位', 'apply_merge_kernel')
+    t = t.replace(a, '                    playerConfig.put("pl", 3);   // tk：IJK 已并入 MPV（硬/软由 ijk 档位控制）')
+
+    a = '                    playerConfig.put("pl", 2);'
+    if t.count(a) != 1:
+        fail('内核合一锚点丢失：直播软解档', 'apply_merge_kernel')
+    t = t.replace(a, '                    playerConfig.put("pl", 3);   // tk：EXO 退为隐形兜底', 1)
+
+    a = 'Hawk.get(HawkConfig.LIVE_PLAY_TYPE, Hawk.get(HawkConfig.PLAY_TYPE, 2))'
+    if t.count(a) != 1:
+        fail('内核合一锚点丢失：直播默认值', 'apply_merge_kernel')
+    t = t.replace(a, 'Hawk.get(HawkConfig.LIVE_PLAY_TYPE, Hawk.get(HawkConfig.PLAY_TYPE, 3))', 1)
+
+    a = ('    private static int tvboxNextPlayerType(int playerType) {' + L
+         + '        if (tvboxMpvOk()) return (playerType == 1) ? 2 : (playerType == 2) ? 3 : 1;' + L
+         + '        return (playerType == 1) ? 2 : (playerType == 2) ? 1 : playerType;' + L
+         + '    }')
+    if t.count(a) != 1:
+        fail('内核合一锚点丢失：直播换核', 'apply_merge_kernel')
+    t = t.replace(a, ('    private static int tvboxNextPlayerType(int playerType) {' + L
+                      + '        // tk：内置只剩 MPV，直播换核只做 MPV<->EXO 兜底，不再在 IJK 上来回跳' + L
+                      + '        if (tvboxMpvOk()) return 3;' + L
+                      + '        return 2;' + L
+                      + '    }'), 1)
+    write_text(lm, t)
+
+    # ⑧ 底部内核按钮：单击只在内置内核里循环（单内核=点了不动，不会误跳到「其他」黑屏）
+    vc = jp('app/src/main/java/com/github/tvbox/osc/player/controller/VodController.java')
+    t = read_text(vc)
+    a = ('                    ArrayList<Integer> exsitPlayerTypes = PlayerHelper.getExistPlayerTypes();' + L
+         + '                    int playerTypeIdx = 0;')
+    if t.count(a) != 1:
+        fail('内核合一锚点丢失：内核按钮循环', 'apply_merge_kernel')
+    t = t.replace(a, ('                    ArrayList<Integer> exsitPlayerTypes = PlayerHelper.getExistPlayerTypes();' + L
+                      + '                    ArrayList<Integer> tkInnerTypes = new ArrayList<>();   // tk：只循环内置内核' + L
+                      + '                    for (Integer tkT : exsitPlayerTypes) {' + L
+                      + '                        if (tkT != null && tkT < 10) tkInnerTypes.add(tkT);' + L
+                      + '                    }' + L
+                      + '                    if (!tkInnerTypes.isEmpty()) exsitPlayerTypes = tkInnerTypes;' + L
+                      + '                    int playerTypeIdx = 0;'), 1)
+    write_text(vc, t)
+
+    log('   + 内核合一：列表只留 MPV，IJK 下线，EXO 转隐形兜底（P2P/荐片不走内核，未受影响）')
+
+
+def apply_auto_kernel():
+    """自动内核（U143）：界面上只有一个「自动」，内部先 EXO、不行换 MPV。
+
+    为什么要这层：MPV 每次进播放页都要建 gpu 上下文 + demux 探测，起播慢 1~2 秒；
+    EXO 直连系统 MediaCodec，点开就出图，但 rmvb/AV1 无硬解/ASS 这类它吃不下。
+    所以默认 EXO，失败一次静默换 MPV，并把这条源记下来（pl=4 + tkAuto=mpv），
+    下次同源直接 MPV，不再试错。类型 4 = 自动，列表里只出现它一个。
+    """
+    L = chr(10)
+    ph = jp('app/src/main/java/com/github/tvbox/osc/util/PlayerHelper.java')
+    t = read_text(ph)
+    if 'playersInfo.put(4, "自动")' in t:
+        log('   = 自动内核已存在，跳过')
+        return
+
+    # ① 名单里加「自动」
+    a = '            playersInfo.put(3, "MPV内核");'
+    if t.count(a) != 1:
+        fail('自动内核锚点丢失：名单', 'apply_auto_kernel')
+    t = t.replace(a, a + L + '            playersInfo.put(4, "自动");', 1)
+
+    # ② 列表只出现「自动」，2/3 都退成内部实现
+    a = '            playersExist.put(3, MpvKernelPlayer.isSupported(com.github.tvbox.osc.base.App.getInstance()));'
+    if t.count(a) != 1:
+        fail('自动内核锚点丢失：exist 3', 'apply_auto_kernel')
+    t = t.replace(a, ('            playersExist.put(3, false);   // tk：MPV 退成自动模式的兜底，不再单列' + L
+                      + '            playersExist.put(4, true);    // tk：自动（EXO 优先，失败换 MPV）'), 1)
+
+    # ③ 类型 4 在 createPlayer 前解析成真实引擎
+    a = '        if (playerType == 1) playerType = 3;   // tk：IJK 已并入 MPV'
+    if t.count(a) != 1:
+        fail('自动内核锚点丢失：wrapper 归一', 'apply_auto_kernel')
+    t = t.replace(a, a + L
+                  + '        if (playerType == 4) {   // tk：自动 = 默认 EXO，这条源上次退过 MPV 就直接 MPV' + L
+                  + '            boolean tkToMpv = playerCfg != null && "mpv".equals(playerCfg.optString("tkAuto", ""));' + L
+                  + '            playerType = tkToMpv ? 3 : 2;' + L
+                  + '        }', 1)
+
+    # ④ 无配置入口也走自动
+    a = ('        int playType = Hawk.get(HawkConfig.PLAY_TYPE, 3);' + L
+         + '        if (playType == 1) playType = 3;   // tk：老默认值纠偏')
+    if t.count(a) != 1:
+        fail('自动内核锚点丢失：updateCfg', 'apply_auto_kernel')
+    t = t.replace(a, ('        int playType = Hawk.get(HawkConfig.PLAY_TYPE, 4);' + L
+                      + '        if (playType == 1 || playType == 3) playType = 4;   // tk：老默认值归到自动'), 1)
+
+    a = ('        } else if (playType == 3 && MpvKernelPlayer.isSupported(com.github.tvbox.osc.base.App.getInstance())) {' + L
+         + '            playerFactory = MpvKernelPlayerFactory.create();' + L
+         + '        } else {')
+    if t.count(a) != 1:
+        fail('自动内核锚点丢失：updateCfg 分支', 'apply_auto_kernel')
+    t = t.replace(a, ('        } else if (playType == 4) {' + L
+                      + '            playerFactory = ExoMediaPlayerFactory.create();   // tk：自动模式默认 EXO，失败由播放页换 MPV' + L
+                      + '        } else if (playType == 3 && MpvKernelPlayer.isSupported(com.github.tvbox.osc.base.App.getInstance())) {' + L
+                      + '            playerFactory = MpvKernelPlayerFactory.create();' + L
+                      + '        } else {'), 1)
+    write_text(ph, t)
+
+    # ⑤ 点播页：老配置 1/3 统一归到 4；新增「失败换引擎」自救
+    pf = jp('app/src/main/java/com/github/tvbox/osc/ui/fragment/PlayFragment.java')
+    t = read_text(pf)
+    a = '(int)Hawk.get(HawkConfig.PLAY_TYPE, 3)'
+    if t.count(a) != 1:
+        fail('自动内核锚点丢失：点播默认值', 'apply_auto_kernel')
+    t = t.replace(a, '(int)Hawk.get(HawkConfig.PLAY_TYPE, 4)', 1)
+
+    a = ('            if (mVodPlayerCfg.optInt("pl", 3) == 1) {' + L
+         + '                mVodPlayerCfg.put("pl", 3);   // tk：老配置存的 IJK 已并入 MPV' + L
+         + '            }')
+    if t.count(a) != 1:
+        fail('自动内核锚点丢失：点播归一', 'apply_auto_kernel')
+    t = t.replace(a, ('            if (mVodPlayerCfg.optInt("pl", 4) == 1) {' + L
+                      + '                mVodPlayerCfg.put("pl", 4);   // tk：老配置 IJK 已并入自动' + L
+                      + '            }' + L
+                      + '            if (mVodPlayerCfg.optInt("pl", 4) == 3) {' + L
+                      + '                mVodPlayerCfg.put("pl", 4);   // tk：老配置的 MPV 单内核 → 自动' + L
+                      + '            }'), 1)
+
+    # 自救方法
+    a = '    void handleSwitchLinePlayTimeout() {'
+    if t.count(a) != 1:
+        fail('自动内核锚点丢失：超时方法', 'apply_auto_kernel')
+    t = t.replace(a, ('    /** tk：自动内核（pl=4）—— 默认 EXO，起播失败就换 MPV 再试一次，并把这条源记住。 */' + L
+                      + '    private boolean tkAutoEngineSwitch() {' + L
+                      + '        try {' + L
+                      + '            if (mVodPlayerCfg == null || mVodPlayerCfg.optInt("pl", -1) != 4) return false;' + L
+                      + '            if (!TextUtils.isEmpty(mVodPlayerCfg.optString("tkAuto", ""))) return false;' + L
+                      + '            if (mContext == null || !MpvKernelPlayer.isSupported(mContext)) return false;' + L
+                      + '            mVodPlayerCfg.put("tkAuto", "mpv");' + L
+                      + '            mVodInfo.playerCfg = mVodPlayerCfg.toString();' + L
+                      + '            if (mController != null) mController.setPlayerConfig(mVodPlayerCfg);' + L
+                      + '            EventBus.getDefault().post(new RefreshEvent(RefreshEvent.TYPE_REFRESH, mVodPlayerCfg));' + L
+                      + '            LOG.i("echo-auto kernel: EXO -> MPV");' + L
+                      + '            stopParse();' + L
+                      + '            if (mVideoView != null) mVideoView.release();' + L
+                      + '            play(false);' + L
+                      + '            return true;' + L
+                      + '        } catch (Throwable th) {' + L
+                      + '            th.printStackTrace();' + L
+                      + '            return false;' + L
+                      + '        }' + L
+                      + '    }' + L
+                      + L
+                      + a), 1)
+
+    # 挂到两条失败路径上（出错 / 起播超时），都排在换线路之前
+    a = ('        if (err != null && err.indexOf("解析") >= 0 && webPlayUrl == null && tkNextParse()) return;' + L
+         + '        if (!autoRetry()) {')
+    if t.count(a) != 1:
+        fail('自动内核锚点丢失：出错回调', 'apply_auto_kernel')
+    t = t.replace(a, ('        if (err != null && err.indexOf("解析") >= 0 && webPlayUrl == null && tkNextParse()) return;' + L
+                      + '        if (tkAutoEngineSwitch()) return;   // tk：自动模式先换引擎（EXO→MPV）' + L
+                      + '        if (!autoRetry()) {'), 1)
+
+    a = ('        if (!autoRetry()) {' + L
+         + '            stopMusicSessionForFailedPlayback();' + L
+         + '            setTip("播放超时", false, true);' + L
+         + '        }')
+    if t.count(a) != 1:
+        fail('自动内核锚点丢失：超时回调', 'apply_auto_kernel')
+    t = t.replace(a, ('        if (tkAutoEngineSwitch()) return;   // tk：自动模式先换引擎（EXO→MPV）' + L
+                      + '        if (!autoRetry()) {' + L
+                      + '            stopMusicSessionForFailedPlayback();' + L
+                      + '            setTip("播放超时", false, true);' + L
+                      + '        }'), 1)
+    write_text(pf, t)
+
+    # ⑥ 控制栏：类型 4 也要把「解码/音轨/视轨」按内置内核的待遇显示（不能因为改了类型就少按钮）
+    vc = jp('app/src/main/java/com/github/tvbox/osc/player/controller/VodController.java')
+    t = read_text(vc)
+    a = '            mPlayerIJKBtn.setVisibility((playerType == 1 || playerType == 3) ? (!tkPortraitNow ? VISIBLE : INVISIBLE) : INVISIBLE);'
+    if t.count(a) != 1:
+        fail('自动内核锚点丢失：解码按钮', 'apply_auto_kernel')
+    t = t.replace(a, '            mPlayerIJKBtn.setVisibility((playerType >= 1 && playerType <= 4) ? (!tkPortraitNow ? VISIBLE : INVISIBLE) : INVISIBLE);   // tk：含自动', 1)
+
+    a = '            mAudioTrackBtn.setVisibility((playerType == 1 || playerType == 2 || playerType == 3) ? (!tkPortraitNow ? VISIBLE : INVISIBLE) : INVISIBLE);'
+    if t.count(a) != 1:
+        fail('自动内核锚点丢失：音轨按钮', 'apply_auto_kernel')
+    t = t.replace(a, '            mAudioTrackBtn.setVisibility((playerType >= 1 && playerType <= 4) ? (!tkPortraitNow ? VISIBLE : INVISIBLE) : INVISIBLE);   // tk：含自动', 1)
+
+    a = '            mVideoTrackBtn.setVisibility((playerType == 1 || playerType == 2 || playerType == 3) ? (!tkPortraitNow ? VISIBLE : INVISIBLE) : INVISIBLE);'
+    if t.count(a) != 1:
+        fail('自动内核锚点丢失：视轨按钮', 'apply_auto_kernel')
+    t = t.replace(a, '            mVideoTrackBtn.setVisibility((playerType >= 1 && playerType <= 4) ? (!tkPortraitNow ? VISIBLE : INVISIBLE) : INVISIBLE);   // tk：含自动', 1)
+
+    # 手动选回「自动」时清掉上一轮的记忆，让它重新从 EXO 试
+    a = '                                    mPlayerConfig.put("pl", thisPlayType);'
+    if t.count(a) != 1:
+        fail('自动内核锚点丢失：选择回写', 'apply_auto_kernel')
+    t = t.replace(a, a + L
+                  + '                                    if (thisPlayType == 4) mPlayerConfig.put("tkAuto", "");   // tk：重选自动 = 重新从 EXO 试', 1)
+    write_text(vc, t)
+
+    # ⑦ 直播四档同样落到自动
+    lm = jp('app/src/main/java/com/github/tvbox/osc/bean/LivePlayerManager.java')
+    t = read_text(lm)
+    a = '                    playerConfig.put("pl", 3);   // tk：IJK 已并入 MPV（硬/软由 ijk 档位控制）'
+    if t.count(a) != 2:
+        fail('自动内核锚点丢失：直播档位', 'apply_auto_kernel')
+    t = t.replace(a, '                    playerConfig.put("pl", 4);   // tk：自动（EXO 优先，失败换 MPV）')
+
+    a = '                    playerConfig.put("pl", 3);   // tk：EXO 退为隐形兜底'
+    if t.count(a) != 1:
+        fail('自动内核锚点丢失：直播软解档', 'apply_auto_kernel')
+    t = t.replace(a, '                    playerConfig.put("pl", 4);   // tk：自动', 1)
+
+    a = 'Hawk.get(HawkConfig.LIVE_PLAY_TYPE, Hawk.get(HawkConfig.PLAY_TYPE, 3))'
+    if t.count(a) != 1:
+        fail('自动内核锚点丢失：直播默认值', 'apply_auto_kernel')
+    t = t.replace(a, 'Hawk.get(HawkConfig.LIVE_PLAY_TYPE, Hawk.get(HawkConfig.PLAY_TYPE, 4))', 1)
+
+    a = ('        if (tvboxMpvOk()) return 3;' + L
+         + '        return 2;')
+    if t.count(a) != 1:
+        fail('自动内核锚点丢失：直播换核', 'apply_auto_kernel')
+    t = t.replace(a, ('        if (tvboxMpvOk()) return 4;' + L
+                      + '        return 2;'), 1)
+    write_text(lm, t)
+
+    log('   + 自动内核：列表只留「自动」，默认 EXO，起播失败自动换 MPV 并记住这条源')
 
 
 def apply_version_code():
@@ -8137,6 +8899,11 @@ def main():
     _step('ijk_guard', apply_ijk_guard)
     _step('portrait_fix', apply_portrait_fix)
     _step('detail_button', apply_detail_button)
+    _step('mpv_smooth', apply_mpv_smooth)
+    _step('switch_keep_pos', apply_switch_keep_pos)
+    _step('mpv_stable', apply_mpv_stable)
+    _step('merge_kernel', apply_merge_kernel)
+    _step('auto_kernel', apply_auto_kernel)
     _step('mpv_subtitle_bridge', apply_mpv_subtitle_bridge)
     _step('mpv_track_bridge', apply_mpv_track_bridge)
     _step('mpv_scale_owner', apply_mpv_scale_owner)
