@@ -26,6 +26,10 @@
 #   云端编译日志第一行会打印：脚本版本 · 总行数 · 文件指纹(前8位)
 #   同一版本号而指纹不同 = 文件被改过；指纹也不同 = 换了另一个文件
 # ============================================================================
+# U129  MPV 内核：画面比例交给 MeasureHelper（keepaspect=no，裁剪/填充/16:9/原始 全部生效）；网速读 cache-speed，不再 0bps
+# U130  播放视图加 layout_gravity=center（修裁剪/填充「画面整体偏移」）
+# U129  MPV：宽高/网速改主动轮询（修「比例全不生效 + 右上角恒 0bps」），cache-speed 取不到时退进程流量
+# U128  IJK 的 libplayer.so 与 mpv 同名：改名 libijk_pl.so 并等长改写 SONAME（避免链接器按 soname 复用错库）
 # U127  新增 MPV 内核（libmpv 0.5.1 / FFmpeg 7.1）：AV1 软解 + DoVi 映射，可选第三内核，失败自动回退 EXO
 # U126  proguard 清掉旧 exoplayer2 keep/dontwarn 死规则，换 media3 兜底
 # U125  解析缓存：同一线路同一地址 5 分钟内复用上次解析结果，省一次往返（只缓存成功）
@@ -98,7 +102,7 @@ SRC = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else '.')
 DEF_URL = sys.argv[2] if len(sys.argv) > 2 else ''
 APP_NAME = (sys.argv[3] if len(sys.argv) > 3 else '').strip() or 'NZ'
 
-VER = 'VER-20261202-U127'   # 每改一次脚本必须同步这里（云端日志/排障只认它）
+VER = 'VER-20261203-U130'   # 每改一次脚本必须同步这里（云端日志/排障只认它）
 
 # ============ 固定改动清单（U117 起：不再有开关，全部写死）============
 # 下面这些改动每次都无条件执行，生成结果与 U116 全开时完全一致：
@@ -5466,12 +5470,12 @@ import android.os.Looper;
 import android.view.Surface;
 import android.view.SurfaceHolder;
 
-import java.io.File;
 import java.util.Locale;
 import java.util.Map;
 
 import dev.jdtech.mpv.MPVLib;
 import xyz.doikki.videoplayer.player.AbstractPlayer;
+import xyz.doikki.videoplayer.util.PlayerUtils;
 
 /**
  * MPV（libmpv）播放内核适配层。
@@ -5494,6 +5498,7 @@ public class MpvKernelPlayer extends AbstractPlayer implements MPVLib.EventObser
     private volatile long mDurationMs = 0L;
     private volatile long mPositionMs = 0L;
     private volatile long mCacheMs = 0L;
+    private volatile long mSpeedBps = 0L;
     private volatile int mVideoW = 0;
     private volatile int mVideoH = 0;
 
@@ -5504,16 +5509,22 @@ public class MpvKernelPlayer extends AbstractPlayer implements MPVLib.EventObser
         mAppContext = context.getApplicationContext();
     }
 
-    /** 设备是否支持 MPV：API>=26 且包内确实带了 libmpv.so。 */
+    /** 设备是否支持 MPV：API>=26，并且 libmpv.so 真能加载（不靠目录判断，兼容 extractNativeLibs=false 的包）。 */
+    private static int sSupported = -1;
+
     public static boolean isSupported(Context context) {
-        try {
-            if (Build.VERSION.SDK_INT < 26) return false;
-            if (context == null) return false;
-            File so = new File(context.getApplicationInfo().nativeLibraryDir, "libmpv.so");
-            return so.exists();
-        } catch (Throwable t) {
-            return false;
+        if (sSupported >= 0) return sSupported == 1;
+        boolean ok = false;
+        if (Build.VERSION.SDK_INT >= 26) {
+            try {
+                System.loadLibrary("mpv");
+                ok = true;
+            } catch (Throwable t) {
+                ok = false;
+            }
         }
+        sSupported = ok ? 1 : 0;
+        return ok;
     }
 
     private void opt(String key, String value) {
@@ -5552,6 +5563,7 @@ public class MpvKernelPlayer extends AbstractPlayer implements MPVLib.EventObser
             opt("keep-open", "no");
             opt("input-default-bindings", "no");
             opt("osc", "no");
+            opt("keepaspect", "no");   // 关键：画面铺满 surface，比例交给上层 MeasureHelper（与 IJK/EXO 一致）
             opt("user-agent", "okhttp/3.15");
             MPVLib.init();
             mInited = true;
@@ -5562,9 +5574,11 @@ public class MpvKernelPlayer extends AbstractPlayer implements MPVLib.EventObser
             obs("pause", MPVLib.MPV_FORMAT_FLAG);
             obs("paused-for-cache", MPVLib.MPV_FORMAT_FLAG);
             obs("eof-reached", MPVLib.MPV_FORMAT_FLAG);
-            obs("width", MPVLib.MPV_FORMAT_INT64);
-            obs("height", MPVLib.MPV_FORMAT_INT64);
+            obs("dwidth", MPVLib.MPV_FORMAT_INT64);
+            obs("dheight", MPVLib.MPV_FORMAT_INT64);
+            obs("cache-speed", MPVLib.MPV_FORMAT_DOUBLE);
             MPVLib.addObserver(this);
+            startTick();
         } catch (Throwable t) {
             t.printStackTrace();
             mInited = false;
@@ -5634,6 +5648,8 @@ public class MpvKernelPlayer extends AbstractPlayer implements MPVLib.EventObser
         } catch (Throwable ignored) {
         }
         mPrepared = false;
+        mSpeedBps = 0L;
+        stopTick();
     }
 
     @Override
@@ -5659,6 +5675,7 @@ public class MpvKernelPlayer extends AbstractPlayer implements MPVLib.EventObser
     @Override
     public void release() {
         mReleased = true;
+        stopTick();
         try {
             if (mInited) {
                 MPVLib.removeObserver(this);
@@ -5743,7 +5760,81 @@ public class MpvKernelPlayer extends AbstractPlayer implements MPVLib.EventObser
 
     @Override
     public long getTcpSpeed() {
-        return 0L;
+        return mSpeedBps;
+    }
+
+    /**
+     * 统一轮询（500ms 一次）。
+     * mpv 的 observe 在某些机型/某些属性上会丢事件（dwidth、cache-speed 尤其明显），
+     * 只靠回调会出现「画面比例全都不生效、右上角永远 0bps」。这里改成主动轮询兜底，
+     * 事件只做快速通道，两条腿走路。
+     */
+    private final Runnable mTick = new Runnable() {
+        @Override
+        public void run() {
+            if (mReleased) return;
+            if (mInited && mPrepared) {
+                try {
+                    Double tp = MPVLib.getPropertyDouble("time-pos");
+                    if (tp != null && tp >= 0) mPositionMs = (long) (tp * 1000);
+                    Double du = MPVLib.getPropertyDouble("duration");
+                    if (du != null && du > 0) mDurationMs = (long) (du * 1000);
+                    Double ct = MPVLib.getPropertyDouble("demuxer-cache-time");
+                    if (ct != null && ct >= 0) mCacheMs = (long) (ct * 1000);
+                    long bps = 0L;
+                    Double cs = MPVLib.getPropertyDouble("cache-speed");
+                    if (cs != null) bps = (long) (double) cs;
+                    if (bps <= 0) {
+                        // cache-speed 在本版 libmpv 上取不到时，退回按进程流量估算（与 EXO 口径一致）
+                        try {
+                            bps = PlayerUtils.getNetSpeed(mAppContext);
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                    if (bps > 0) mSpeedBps = bps;
+                } catch (Throwable ignored) {
+                }
+                pollVideoSize();
+            }
+            mMain.postDelayed(this, 500);
+        }
+    };
+
+    private void startTick() {
+        mMain.removeCallbacks(mTick);
+        mMain.postDelayed(mTick, 300);
+    }
+
+    private void stopTick() {
+        mMain.removeCallbacks(mTick);
+    }
+
+    private int getIntProp(String key) {
+        try {
+            Integer v = MPVLib.getPropertyInt(key);
+            return v == null ? 0 : v;
+        } catch (Throwable t) {
+            return 0;
+        }
+    }
+
+    /** 主动取视频宽高：先 dwidth/dheight（已按旋转/像素比修正），退回 width/height。 */
+    private void pollVideoSize() {
+        int w = getIntProp("dwidth");
+        int h = getIntProp("dheight");
+        if (w <= 0 || h <= 0) {
+            w = getIntProp("width");
+            h = getIntProp("height");
+        }
+        if (w > 0 && h > 0 && (w != mVideoW || h != mVideoH)) {
+            mVideoW = w;
+            mVideoH = h;
+            postVideoSize();
+        }
+    }
+
+    private void readVideoSize() {
+        pollVideoSize();
     }
 
     // ---------------- mpv 事件 ----------------
@@ -5752,8 +5843,27 @@ public class MpvKernelPlayer extends AbstractPlayer implements MPVLib.EventObser
     public void event(int eventId) {
         try {
             if (mReleased || !mInited) return;
+            if (eventId == MPVLib.MPV_EVENT_VIDEO_RECONFIG) {
+                readVideoSize();
+            }
             if (eventId == MPVLib.MPV_EVENT_FILE_LOADED) {
                 mPrepared = true;
+                mSpeedBps = 0L;
+                startTick();   // stop() 会停掉轮询，这里必须重启
+                readVideoSize();
+                // VO 配置完成通常比 FILE_LOADED 晚一点，补两次取尺寸，避免比例一直按父容器铺满
+                mMain.postDelayed(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (mPrepared && !mReleased) readVideoSize();
+                    }
+                }, 600);
+                mMain.postDelayed(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (mPrepared && !mReleased) readVideoSize();
+                    }
+                }, 1500);
                 final long startPos = getStartPosition();
                 if (startPos > 0) {
                     seekTo(startPos);
@@ -5778,10 +5888,10 @@ public class MpvKernelPlayer extends AbstractPlayer implements MPVLib.EventObser
     @Override
     public void eventProperty(String name, long value) {
         try {
-            if ("width".equals(name)) {
+            if ("dwidth".equals(name)) {
                 mVideoW = (int) value;
                 postVideoSize();
-            } else if ("height".equals(name)) {
+            } else if ("dheight".equals(name)) {
                 mVideoH = (int) value;
                 postVideoSize();
             }
@@ -5798,6 +5908,8 @@ public class MpvKernelPlayer extends AbstractPlayer implements MPVLib.EventObser
                 mDurationMs = (long) (value * 1000);
             } else if ("demuxer-cache-time".equals(name)) {
                 mCacheMs = (long) (value * 1000);
+            } else if ("cache-speed".equals(name)) {
+                mSpeedBps = (long) value;
             }
         } catch (Throwable ignored) {
         }
@@ -5988,12 +6100,22 @@ def apply_mpv_kernel():
         write_text(vc, t)
         log('MPV 内核：MPV 播放失败自动回退 EXO')
 
-    # 6) libplayer.so 同名冲突：IJK 侧改名
+    # 6) libplayer.so 同名冲突：IJK 侧改名 + 就地改 SONAME
+    #    Android 链接器按 ELF 的 SONAME 记账：两个 so 都叫 libplayer.so 时，后加载的那个会
+    #    直接复用已加载的，导致 JNI 符号对不上。所以文件名和 SONAME 必须一起换。
+    #    SONAME 只能等长改写（不改文件结构）：libplayer.so -> libijk_pl.so，都是 12 字节。
     renamed = 0
     for abi in ('arm64-v8a', 'armeabi-v7a', 'x86', 'x86_64'):
         src = jp('player/src/main/jniLibs/' + abi + '/libplayer.so')
-        dst = jp('player/src/main/jniLibs/' + abi + '/libijkplayer.so')
+        dst = jp('player/src/main/jniLibs/' + abi + '/libijk_pl.so')
         if os.path.exists(src):
+            data = open(src, 'rb').read()
+            if b'libplayer.so\x00' in data:
+                data = data.replace(b'libplayer.so\x00', b'libijk_pl.so\x00')
+                if b'libplayer.so\x00' in data:
+                    fail('MPV 内核：SONAME 改写不干净（' + abi + '）', 'apply_mpv_kernel')
+            with open(src, 'wb') as f:
+                f.write(data)
             if os.path.exists(dst):
                 os.remove(dst)
             shutil.move(src, dst)
@@ -6004,12 +6126,12 @@ def apply_mpv_kernel():
     if a in t:
         if t.count(a) != 1:
             fail('MPV 锚点丢失：IJK loadLibrary(player) 不唯一', 'apply_mpv_kernel')
-        t = t.replace(a, '                    libLoader.loadLibrary("ijkplayer"); // 与 MPV 的 libplayer.so 同名，IJK 侧改名', 1)
+        t = t.replace(a, '                    libLoader.loadLibrary("ijk_pl"); // 与 MPV 的 libplayer.so 同名，IJK 侧改名并改 SONAME', 1)
         write_text(ip, t)
-    if renamed == 0 and 'loadLibrary("ijkplayer")' not in read_text(ip):
+    if renamed == 0 and 'loadLibrary("ijk_pl")' not in read_text(ip):
         fail('MPV 内核：libplayer.so 改名与加载名都没生效', 'apply_mpv_kernel')
     if renamed > 0:
-        log('MPV 内核：IJK 的 libplayer.so -> libijkplayer.so（%d 个 ABI），加载名同步' % renamed)
+        log('MPV 内核：IJK 的 libplayer.so -> libijk_pl.so（%d 个 ABI，SONAME 同步改写）' % renamed)
     else:
         log('MPV 内核：libplayer.so 已改过名，跳过')
 
@@ -6019,6 +6141,38 @@ def apply_mpv_kernel():
     if 'libmpv' not in read_text(jp('app/build.gradle')):
         fail('MPV 内核：依赖未写入', 'apply_mpv_kernel')
     log('MPV 内核：接入完成（第 3 个点播内核，EXO/IJK 路径不变）')
+
+
+def apply_video_center():
+    """画面比例切换后播放器视图会变大/变小，FrameLayout 默认把子视图摆在左上角，
+    于是「画面整体偏移、一边黑边一条」；裁剪模式还会变成只裁右下。给播放器视图加
+    layout_gravity=center，小尺寸时居中留黑边、大尺寸时四边均分裁剪。"""
+    targets = [
+        'app/src/main/res/layout/activity_play.xml',
+        'app/src/main/res/layout/activity_live_play.xml',
+    ]
+    changed = 0
+    for rel in targets:
+        fp = jp(rel)
+        if not os.path.exists(fp):
+            fail('播放器布局不存在：' + rel, 'apply_video_center')
+        t = read_text(fp)
+        if 'android:id="@+id/mVideoView"\n        android:layout_gravity="center"' in t:
+            continue
+        pat = re.compile(r'(android:id="@\+id/mVideoView"\r?\n)(\s*)')
+        m = pat.search(t)
+        if not m:
+            fail('播放器布局锚点丢失：' + rel, 'apply_video_center')
+        if pat.search(t, m.end()):
+            fail('播放器布局锚点不唯一：' + rel, 'apply_video_center')
+        indent = m.group(2) or '        '
+        t = t[:m.end()] + 'android:layout_gravity="center"\n' + indent + t[m.end():]
+        write_text(fp, t)
+        changed += 1
+    if changed:
+        log('播放视图已居中（裁剪不再偏左上，%d 个布局）' % changed)
+    else:
+        log('播放视图已居中，跳过')
 
 
 def apply_version_code():
@@ -7005,6 +7159,7 @@ def main():
     _step('apply_parse_cache', apply_parse_cache)  # U125：解析结果 5 分钟缓存
     _step('apply_proguard_cleanup', apply_proguard_cleanup)  # U126：清 exoplayer2 死规则
     _step('apply_mpv_kernel', apply_mpv_kernel)  # U127：MPV 内核（第三内核，可选）
+    _step('play_view_center', apply_video_center)
     _step('self_check', self_check)
     _step('audit_cross_ref', audit_cross_ref)
     print('-' * 46)
