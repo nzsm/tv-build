@@ -28,6 +28,9 @@
 # ============================================================================
 # U129  MPV 内核：画面比例交给 MeasureHelper（keepaspect=no，裁剪/填充/16:9/原始 全部生效）；网速读 cache-speed，不再 0bps
 # U135  直播内核也支持 MPV（解码列表第 4 项 + 低延迟直播参数）
+# U138  底栏「详情」保留并补图标
+# U137  竖屏画面 contain 居中 + 竖屏 9 格钉死（按钮不再被刷出）
+# U136  底栏固定（清外来按钮+占位不跳）；IJK 库探测兜底；外播回落 EXO
 # U135  直播页放出 MPV 内核（候选列表 / 索引映射 / 自动换核）
 # U134  播放页控件统一：音轨/视轨/解码按钮对 MPV 一并显示，视轨菜单接 MPV，解码档位同步
 # U133  MPV 内嵌字幕接 APP 字幕层（sub-text 取文字，样式跟设置走）
@@ -108,7 +111,7 @@ SRC = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else '.')
 DEF_URL = sys.argv[2] if len(sys.argv) > 2 else ''
 APP_NAME = (sys.argv[3] if len(sys.argv) > 3 else '').strip() or 'NZ'
 
-VER = 'VER-20261203-U135'   # 每改一次脚本必须同步这里（云端日志/排障只认它）
+VER = 'VER-20261203-U138'   # 每改一次脚本必须同步这里（云端日志/排障只认它）
 
 # ============ 固定改动清单（U117 起：不再有开关，全部写死）============
 # 下面这些改动每次都无条件执行，生成结果与 U116 全开时完全一致：
@@ -6812,6 +6815,337 @@ def apply_ui_unify():
         log('   + 解码档位：切硬解/软解时同步给 MPV')
 
 
+def apply_bar_stable():
+    """底栏「一会多一会少」根治：
+    1) 白名单原来留了个洞——带图标的『ZX推送』会被当成自家按钮保留，现在按文字一律清；
+       顺手把『详情』也纳入黑名单（这两个都是源侧运行时塞进来的，不是我们的按钮）；
+    2) 底栏每次重新布局都清一遍，不再只靠 600/2000/5000ms 三次定时（源常在定时之后才塞）；
+    3) 能力不足的按钮（解码/音轨/视轨）从 GONE 改成 INVISIBLE：位置保留，图标不显示，
+       这样切内核、换片源时整排不会左右窜。"""
+    L = chr(10)
+    vc = jp('app/src/main/java/com/github/tvbox/osc/player/controller/VodController.java')
+    t = read_text(vc)
+
+    # 1) 去掉「有图标就不删」的漏洞 + 加「详情」
+    old = ('                if (s.contains("推送") || s.indexOf("x推送") >= 0 || s.indexOf("X推送") >= 0) {' + L
+           + '                    android.graphics.drawable.Drawable[] ds = tv.getCompoundDrawables();' + L
+           + '                    boolean hasIcon = false;' + L
+           + '                    for (android.graphics.drawable.Drawable d : ds) { if (d != null) { hasIcon = true; break; } }' + L
+           + '                    if (!hasIcon) { g.removeView(c); continue; }' + L
+           + '                }')
+    if old in t:
+        new = ('                if (s.contains("推送") || s.contains("详情")' + L
+               + '                        || s.indexOf("x推送") >= 0 || s.indexOf("X推送") >= 0) {' + L
+               + '                    g.removeView(c);   // 外来注入按钮：按文字直接清，不看有没有图标' + L
+               + '                    continue;' + L
+               + '                }')
+        t = t.replace(old, new, 1)
+        log('   + 底栏清洗：去掉「带图标就放过」的漏洞，ZX推送/详情 一律删')
+    else:
+        log('   = 底栏清洗逻辑已是严格模式，跳过')
+
+    # 2) 每次布局变化都清一遍
+    if 'tkPurgeOnLayout' not in t:
+        anchor = '    // 延迟再清三次：源常在进页面几百毫秒后才把按钮塞进来'
+        if anchor not in t:
+            fail('底栏锚点丢失：tkPurgeLater', 'apply_bar_stable')
+        hook = ('    // tk：底栏每次重新布局都清一遍（源会在任意时刻往里塞按钮）' + L
+                + '    private void tkPurgeOnLayout() {' + L
+                + '        try {' + L
+                + '            final android.view.ViewGroup pg = findViewById(R.id.play_btn_group);' + L
+                + '            if (pg == null || pg.getTag(R.id.play_btn_group) != null) return;' + L
+                + '            pg.setTag(R.id.play_btn_group, "tk");' + L
+                + '            pg.addOnLayoutChangeListener(new android.view.View.OnLayoutChangeListener() {' + L
+                + '                @Override' + L
+                + '                public void onLayoutChange(android.view.View v, int l, int tp, int r, int b, int ol, int ot, int or, int ob) {' + L
+                + '                    tkPurgeButtons();' + L
+                + '                    tkPurgeTextAll();' + L
+                + '                }' + L
+                + '            });' + L
+                + '        } catch (Throwable ignored) {' + L
+                + '        }' + L
+                + '    }' + L)
+        t = t.replace(anchor, hook + anchor, 1)
+        # 在 tkPurgeLater 末尾调用
+        a = ("            new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(new Runnable() {" + L
+             + "                public void run() { tkPurgeButtons(); tkPurgeTextAll(); }" + L
+             + "            }, 5000);")
+        if t.count(a) != 1:
+            fail('底栏锚点丢失：tkPurgeLater 5s', 'apply_bar_stable')
+        t = t.replace(a, a + L + "            tkPurgeOnLayout();", 1)
+        log('   + 底栏清洗：每次布局变化再清一次（不再只靠定时）')
+
+    # 3) 三个按钮 GONE -> INVISIBLE
+    pairs = [
+        ('mPlayerIJKBtn.setVisibility((playerType == 1 || playerType == 3) ? VISIBLE : GONE);',
+         'mPlayerIJKBtn.setVisibility((playerType == 1 || playerType == 3) ? VISIBLE : INVISIBLE);'),
+        ('mAudioTrackBtn.setVisibility((playerType == 1 || playerType == 2 || playerType == 3) ? VISIBLE : GONE);',
+         'mAudioTrackBtn.setVisibility((playerType == 1 || playerType == 2 || playerType == 3) ? VISIBLE : INVISIBLE);'),
+        ('mVideoTrackBtn.setVisibility((playerType == 1 || playerType == 2 || playerType == 3) ? VISIBLE : GONE);',
+         'mVideoTrackBtn.setVisibility((playerType == 1 || playerType == 2 || playerType == 3) ? VISIBLE : INVISIBLE);'),
+    ]
+    hit = 0
+    for a, b in pairs:
+        if a in t:
+            t = t.replace(a, b, 1)
+            hit += 1
+    if hit:
+        log('   + 底栏占位：解码/音轨/视轨 能力不足时留位不显示，整排位置恒定')
+    write_text(vc, t)
+
+
+def apply_ijk_guard():
+    """IJK 兜底：库真加载不了就自动走 EXO，不给你黑屏 0x0。
+    再加一条：外播（MX/VLC/其他）调完不管成败都把配置落回 EXO，
+    否则下次进播放页还停在『其他』，一直黑屏转圈。"""
+    L = chr(10)
+    ph = jp('app/src/main/java/com/github/tvbox/osc/util/PlayerHelper.java')
+    t = read_text(ph)
+
+    if 'tvboxIjkOk' not in t:
+        a = '    public static void updateCfg(VideoView videoView) {'
+        if t.count(a) != 1:
+            fail('IJK 兜底锚点丢失', 'apply_ijk_guard')
+        helper = ('    // tk：IJK 的 so 现在叫 libijk_pl.so（跟 MPV 的 libplayer.so 错开），这里真加载一次做判定' + L
+                  + '    private static int tkIjkOk = -1;' + L
+                  + '    public static boolean tvboxIjkOk() {' + L
+                  + '        if (tkIjkOk >= 0) return tkIjkOk == 1;' + L
+                  + '        boolean ok = false;' + L
+                  + '        try {' + L
+                  + '            System.loadLibrary("ijk_pl");' + L
+                  + '            ok = true;' + L
+                  + '        } catch (Throwable t1) {' + L
+                  + '            try {' + L
+                  + '                System.loadLibrary("player");' + L
+                  + '                ok = true;' + L
+                  + '            } catch (Throwable t2) {' + L
+                  + '                ok = false;' + L
+                  + '            }' + L
+                  + '        }' + L
+                  + '        tkIjkOk = ok ? 1 : 0;' + L
+                  + '        return ok;' + L
+                  + '    }' + L + L)
+        t = t.replace(a, helper + a, 1)
+
+        b = '        IJKCode codec = ApiConfig.get().getIJKCodec(ijkCode);' + L + '        PlayerFactory playerFactory;'
+        if t.count(b) != 1:
+            fail('IJK 兜底锚点丢失：updateCfg 主体', 'apply_ijk_guard')
+        t = t.replace(b, '        IJKCode codec = ApiConfig.get().getIJKCodec(ijkCode);' + L
+                      + '        if (playerType == 1 && !tvboxIjkOk()) playerType = 2;   // IJK 库加载失败，直接走 EXO' + L
+                      + '        PlayerFactory playerFactory;', 1)
+        write_text(ph, t)
+        log('   + IJK 兜底：库加载失败自动回落 EXO（不再黑屏）')
+
+    pf = jp('app/src/main/java/com/github/tvbox/osc/ui/fragment/PlayFragment.java')
+    t = read_text(pf)
+    if 'tkExtFallback' not in t:
+        a = ('                                setTip("调用外部播放器" + PlayerHelper.getPlayerName(playerType) + (callResult ? "成功" : "失败"), callResult, !callResult);' + L
+             + '                                return;')
+        if t.count(a) != 1:
+            fail('外播回落锚点丢失', 'apply_ijk_guard')
+        t = t.replace(a, ('                                setTip("调用外部播放器" + PlayerHelper.getPlayerName(playerType) + (callResult ? "成功" : "失败"), callResult, !callResult);' + L
+             + '                                try {' + L
+             + '                                    mVodPlayerCfg.put("pl", 2);   // tkExtFallback：外播调完落回 EXO，避免下次进来还停在「其他」黑屏' + L
+             + '                                } catch (Throwable ignored) {' + L
+             + '                                }' + L
+             + '                                return;'), 1)
+        write_text(pf, t)
+        log('   + 外播回落：调用完自动把内核落回 EXO')
+
+
+def apply_portrait_fix():
+    """竖屏画面：宽度撑满、按视频比例算高、垂直居中；顺带把竖屏 9 格钉死。
+
+    实机证据（1440×3200 竖屏截图）：画面被拉到 1440×1340 再横向裁切 —— 等于按容器
+    高度填满了，脸被放大到只看见一条。根因是竖屏时还套用横屏的「填满」测量。
+    这里改成 contain：宽满、高按比例，超出屏幕就按高反算，永远居中。"""
+    L = chr(10)
+
+    # ① 竖屏时 updatePlayerCfgView 不许把三个按钮放出来
+    vc = jp('app/src/main/java/com/github/tvbox/osc/player/controller/VodController.java')
+    t = read_text(vc)
+    if 'tkPortraitNow' in t:
+        log('   = 竖屏按钮守卫已存在，跳过')
+    else:
+        a = '            mPlayerIJKBtn.setVisibility((playerType == 1 || playerType == 3) ? VISIBLE : INVISIBLE);'
+        if t.count(a) != 1:
+            fail('竖屏守卫锚点丢失：解码按钮', 'apply_portrait_fix')
+        t = t.replace(a,
+            '            boolean tkPortraitNow = getResources().getConfiguration().orientation == android.content.res.Configuration.ORIENTATION_PORTRAIT;' + L
+            + a.replace('? VISIBLE', '? (!tkPortraitNow ? VISIBLE : INVISIBLE)'), 1)
+
+        for fld in ('mAudioTrackBtn', 'mVideoTrackBtn'):
+            a2 = ('            %s.setVisibility((playerType == 1 || playerType == 2 || playerType == 3) ? VISIBLE : INVISIBLE);' % fld)
+            if t.count(a2) != 1:
+                fail('竖屏守卫锚点丢失：' + fld, 'apply_portrait_fix')
+            t = t.replace(a2, a2.replace('? VISIBLE', '? (!tkPortraitNow ? VISIBLE : INVISIBLE)'), 1)
+        write_text(vc, t)
+        log('   + 竖屏 9 格：解码/音轨/视轨 竖屏下不再被刷出来')
+
+    # ② VideoView 竖屏 contain + 居中
+    vv = jp('player/src/main/java/xyz/doikki/videoplayer/player/VideoView.java')
+    t = read_text(vv)
+    if 'tkApplyPortraitFit' in t:
+        log('   = 竖屏画面适配已存在，跳过')
+        return
+
+    a = ('        if (mRenderView != null) {' + L
+         + '            mRenderView.setScaleType(mCurrentScreenScaleType);' + L
+         + '            mRenderView.setVideoSize(videoWidth, videoHeight);' + L
+         + '        }' + L
+         + '        tkAspectRefresh();')
+    if t.count(a) != 1:
+        fail('竖屏画面锚点丢失：onVideoSizeChanged', 'apply_portrait_fix')
+    t = t.replace(a, a + L + '        tkApplyPortraitFit(videoWidth, videoHeight);', 1)
+
+    # 方法：插到 onVideoSizeChanged 之前
+    method = ('    /** tk：竖屏按 contain 排版（宽满 / 高按比例 / 居中），避免按容器高度填满再横向裁切。 */' + L
+              + '    private void tkApplyPortraitFit(int vw, int vh) {' + L
+              + '        try {' + L
+              + '            if (vw <= 0 || vh <= 0) return;' + L
+              + '            if (mMediaPlayer instanceof AspectControlPlayer) return;   // MPV 自己在 surface 里排版' + L
+              + '            boolean portrait = getResources().getConfiguration().orientation' + L
+              + '                    == android.content.res.Configuration.ORIENTATION_PORTRAIT;' + L
+              + '            if (!portrait) return;' + L
+              + '            android.view.ViewGroup.LayoutParams lp = getLayoutParams();' + L
+              + '            if (lp == null) return;' + L
+              + '            int pw = 0, ph = 0;' + L
+              + '            if (getParent() instanceof android.view.View) {' + L
+              + '                pw = ((android.view.View) getParent()).getWidth();' + L
+              + '                ph = ((android.view.View) getParent()).getHeight();' + L
+              + '            }' + L
+              + '            if (pw <= 0) pw = getResources().getDisplayMetrics().widthPixels;' + L
+              + '            if (ph <= 0) ph = getResources().getDisplayMetrics().heightPixels;' + L
+              + '            double r = (double) vw / (double) vh;' + L
+              + '            int w = pw;' + L
+              + '            int h = (int) Math.round(pw / r);' + L
+              + '            if (h > ph) {' + L
+              + '                h = ph;' + L
+              + '                w = (int) Math.round(ph * r);' + L
+              + '            }' + L
+              + '            if (w <= 0 || h <= 0) return;' + L
+              + '            lp.width = w;' + L
+              + '            lp.height = h;' + L
+              + '            if (lp instanceof android.widget.FrameLayout.LayoutParams) {' + L
+              + '                ((android.widget.FrameLayout.LayoutParams) lp).gravity = android.view.Gravity.CENTER;' + L
+              + '            }' + L
+              + '            setLayoutParams(lp);' + L
+              + '            requestLayout();' + L
+              + '            invalidate();' + L
+              + '        } catch (Throwable ignored) {' + L
+              + '        }' + L
+              + '    }' + L + L
+              + '    @Override' + L
+              + '    protected void onSizeChanged(int w, int h, int oldw, int oldh) {' + L
+              + '        super.onSizeChanged(w, h, oldw, oldh);' + L
+              + '        if (w != oldw || h != oldh) tkApplyPortraitFit(mVideoSize[0], mVideoSize[1]);' + L
+              + '    }' + L + L)
+
+    anchor = L + '    @Override' + L + '    public void onVideoSizeChanged(int videoWidth, int videoHeight) {'
+    if t.count(anchor) != 1:
+        fail('竖屏画面锚点丢失：方法位', 'apply_portrait_fix')
+    t = t.replace(anchor, L + method + '    @Override' + L + '    public void onVideoSizeChanged(int videoWidth, int videoHeight) {', 1)
+    write_text(vv, t)
+    log('   + 竖屏画面：contain 排版 + 居中，旋屏后重算（不再按容器高度填满）')
+
+
+def apply_detail_button():
+    """底栏那个「详情」留着，并补一个图标（原先是纯文字，跟旁边一排图标按钮不搭）。
+
+    它是源侧运行时塞进来的 TextView，没有 id、没有 drawable。做法：
+      1) 清洗时把「详情」从黑名单里摘出来（ZX推送照旧删）；
+      2) 命中「详情」就给它挂一个自绘的文档图标（顶部、居中），
+         顺便补齐 compoundDrawablePadding，让它和别的按钮一样「上图下字」。"""
+    L = chr(10)
+
+    # ① 自绘图标（矢量，不引外部资源）
+    ic = jp('app/src/main/res/drawable/tk_ic_detail.xml')
+    write_text(ic, ('<?xml version="1.0" encoding="utf-8"?>' + L
+                    + '<vector xmlns:android="http://schemas.android.com/apk/res/android"' + L
+                    + '    android:width="24dp"' + L
+                    + '    android:height="24dp"' + L
+                    + '    android:viewportWidth="24"' + L
+                    + '    android:viewportHeight="24">' + L
+                    + '    <path' + L
+                    + '        android:fillColor="#FFFFFF"' + L
+                    + '        android:pathData="M6.2,3h8.6l5,5v12.2a0.8,0.8 0 0 1 -0.8,0.8H6.2a0.8,0.8 0 0 1 -0.8,-0.8V3.8a0.8,0.8 0 0 1 0.8,-0.8zM14,4.6V9h4.4L14,4.6zM8.4,11.6h7.6v1.5H8.4zM8.4,14.6h7.6v1.5H8.4zM8.4,17.6h4.8v1.5H8.4z"/>' + L
+                    + '</vector>' + L))
+
+    vc = jp('app/src/main/java/com/github/tvbox/osc/player/controller/VodController.java')
+    t = read_text(vc)
+
+    # ② 详情从删除名单里摘出来，改成「打图标后保留」
+    old = ('                if (s.contains("推送") || s.contains("详情")' + L
+           + '                        || s.indexOf("x推送") >= 0 || s.indexOf("X推送") >= 0) {' + L
+           + '                    g.removeView(c);   // 外来注入按钮：按文字直接清，不看有没有图标' + L
+           + '                    continue;' + L
+           + '                }')
+    if 'tkStyleDetail(tv)' in t:
+        log('   = 底栏「详情」已保留并挂过图标，跳过')
+        return
+    if old not in t:
+        fail('详情按钮锚点丢失：清洗条件', 'apply_detail_button')
+    new = ('                if (s.contains("详情")) {' + L
+           + '                    tkStyleDetail(tv);   // tk：详情保留，补图标' + L
+           + '                    continue;' + L
+           + '                }' + L
+           + '                if (s.contains("推送") || s.indexOf("x推送") >= 0 || s.indexOf("X推送") >= 0) {' + L
+           + '                    g.removeView(c);   // 外来注入按钮：按文字直接清，不看有没有图标' + L
+           + '                    continue;' + L
+           + '                }')
+    t = t.replace(old, new, 1)
+
+    # ③ 无 id 的分支：命中详情也不许删
+    old2 = ('                if (c.findViewById(R.id.tk_slot_start) != null || c.findViewById(R.id.tk_slot_end) != null) continue;' + L
+            + '                g.removeView(c);')
+    if old2 not in t:
+        fail('详情按钮锚点丢失：无 id 分支', 'apply_detail_button')
+    new2 = ('                if (c.findViewById(R.id.tk_slot_start) != null || c.findViewById(R.id.tk_slot_end) != null) continue;' + L
+            + '                if (tkDetailIn(c)) continue;   // tk：源塞的「详情」保留' + L
+            + '                g.removeView(c);')
+    t = t.replace(old2, new2, 1)
+
+    # ④ 加两个工具方法
+    anchor = '    // 延迟再清三次：源常在进页面几百毫秒后才把按钮塞进来'
+    if anchor not in t:
+        fail('详情按钮锚点丢失：方法位', 'apply_detail_button')
+    helper = ('    // tk：「详情」是源塞进来的纯文字按钮，给它挂个文档图标，跟别的按钮一个样式' + L
+              + '    private void tkStyleDetail(android.widget.TextView tv) {' + L
+              + '        try {' + L
+              + '            android.graphics.drawable.Drawable[] ds = tv.getCompoundDrawables();' + L
+              + '            if (ds[1] != null) return;   // 已经有顶图标，不重复挂' + L
+              + '            android.graphics.drawable.Drawable d = getResources().getDrawable(R.drawable.tk_ic_detail);' + L
+              + '            if (d == null) return;' + L
+              + '            int s = (int) (tv.getTextSize() * 1.35f);' + L
+              + '            d.setBounds(0, 0, s, s);' + L
+              + '            tv.setCompoundDrawables(null, d, null, null);' + L
+              + '            tv.setCompoundDrawablePadding((int) (tv.getTextSize() * 0.35f));' + L
+              + '            tv.setGravity(android.view.Gravity.CENTER_HORIZONTAL);' + L
+              + '        } catch (Throwable ignored) {' + L
+              + '        }' + L
+              + '    }' + L + L
+              + '    private boolean tkDetailIn(android.view.View v) {' + L
+              + '        if (v instanceof android.widget.TextView) {' + L
+              + '            CharSequence cs = ((android.widget.TextView) v).getText();' + L
+              + '            if (cs != null && cs.toString().contains("详情")) {' + L
+              + '                tkStyleDetail((android.widget.TextView) v);' + L
+              + '                return true;' + L
+              + '            }' + L
+              + '        }' + L
+              + '        if (v instanceof android.view.ViewGroup) {' + L
+              + '            android.view.ViewGroup g = (android.view.ViewGroup) v;' + L
+              + '            for (int i = 0; i < g.getChildCount(); i++) {' + L
+              + '                if (tkDetailIn(g.getChildAt(i))) return true;' + L
+              + '            }' + L
+              + '        }' + L
+              + '        return false;' + L
+              + '    }' + L)
+    t = t.replace(anchor, helper + anchor, 1)
+
+    write_text(vc, t)
+    log('   + 底栏「详情」保留并补图标（ZX推送照旧删）')
+
+
 def apply_version_code():
     """versionCode 改成 UTC 日期数字（YYYYMMDD）。同日重复跑幂等。"""
     g = jp('app/build.gradle')
@@ -7498,6 +7832,7 @@ PORTRAIT_METHOD = '''    private void updatePortraitMenu(boolean isPortrait) {
             mVideoTrackBtn.setVisibility(GONE);
             mDanmuSearchUiBtn.setVisibility(GONE);
             mScreenDisplay.setVisibility(GONE);
+            if (mPlayerRetry != null) mPlayerRetry.setVisibility(GONE);   // tk：竖屏 9 格不含重播
             mPlayerSpeedBtn.setVisibility(VISIBLE);
             mPlayerTimeStartBtn.setVisibility(VISIBLE);
             mPlayerTimeSkipBtn.setVisibility(VISIBLE);
@@ -7798,6 +8133,10 @@ def main():
     _step('apply_mpv_kernel', apply_mpv_kernel)  # U127：MPV 内核（第三内核，可选）
     _step('ui_unify', apply_ui_unify)
     _step('live_mpv', apply_live_mpv)
+    _step('bar_stable', apply_bar_stable)
+    _step('ijk_guard', apply_ijk_guard)
+    _step('portrait_fix', apply_portrait_fix)
+    _step('detail_button', apply_detail_button)
     _step('mpv_subtitle_bridge', apply_mpv_subtitle_bridge)
     _step('mpv_track_bridge', apply_mpv_track_bridge)
     _step('mpv_scale_owner', apply_mpv_scale_owner)
