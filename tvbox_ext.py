@@ -27,6 +27,12 @@
 #   同一版本号而指纹不同 = 文件被改过；指纹也不同 = 换了另一个文件
 # ============================================================================
 # U129  MPV 内核：画面比例交给 MeasureHelper（keepaspect=no，裁剪/填充/16:9/原始 全部生效）；网速读 cache-speed，不再 0bps
+# U135  直播内核也支持 MPV（解码列表第 4 项 + 低延迟直播参数）
+# U135  直播页放出 MPV 内核（候选列表 / 索引映射 / 自动换核）
+# U134  播放页控件统一：音轨/视轨/解码按钮对 MPV 一并显示，视轨菜单接 MPV，解码档位同步
+# U133  MPV 内嵌字幕接 APP 字幕层（sub-text 取文字，样式跟设置走）
+# U132  MPV 一次到位：起播15s看门(失败自动回退)、软硬解跟随设置、缓冲/网络参数、音轨菜单(track-list)、内嵌字幕关
+# U131  MPV 改由内核自排版（新增 AspectControlPlayer 接口，视图不再缩放）：修裁剪上黑边+底部被切/整体偏移
 # U130  播放视图加 layout_gravity=center（修裁剪/填充「画面整体偏移」）
 # U129  MPV：宽高/网速改主动轮询（修「比例全不生效 + 右上角恒 0bps」），cache-speed 取不到时退进程流量
 # U128  IJK 的 libplayer.so 与 mpv 同名：改名 libijk_pl.so 并等长改写 SONAME（避免链接器按 soname 复用错库）
@@ -102,7 +108,7 @@ SRC = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else '.')
 DEF_URL = sys.argv[2] if len(sys.argv) > 2 else ''
 APP_NAME = (sys.argv[3] if len(sys.argv) > 3 else '').strip() or 'NZ'
 
-VER = 'VER-20261203-U130'   # 每改一次脚本必须同步这里（云端日志/排障只认它）
+VER = 'VER-20261203-U135'   # 每改一次脚本必须同步这里（云端日志/排障只认它）
 
 # ============ 固定改动清单（U117 起：不再有开关，全部写死）============
 # 下面这些改动每次都无条件执行，生成结果与 U116 全开时完全一致：
@@ -5460,6 +5466,22 @@ def apply_proguard_cleanup():
     write_text(pf, t)
     log('proguard 死规则：旧 exoplayer2 keep/dontwarn 已替换为 media3 兜底规则')
 
+TK_ASPECT_CONTROL_PLAYER = r'''package xyz.doikki.videoplayer.player;
+
+/**
+ * 自己负责画面比例的内核（MPV 这类在 surface 内部做 letterbox / 拉伸 / 裁剪的）实现该接口。
+ * VideoView 检测到它之后就不再按视频宽高缩放视图，而是把宽高和比例档位下发给内核，
+ * 由内核在整屏 surface 里自己排版 —— 避免「视图缩放 + 内核缩放」双重作用造成画面偏移、底部被切。
+ */
+public interface AspectControlPlayer {
+
+    /** 视频真实宽高（解码器报上来的）。 */
+    void onAspectSource(int videoWidth, int videoHeight);
+
+    /** 比例档位，取值同 VideoView.SCREEN_SCALE_*。 */
+    void onScreenScale(int screenScaleType);
+}'''
+
 TK_MPV_KERNEL_PLAYER = r'''package com.github.tvbox.osc.player;
 
 import android.content.Context;
@@ -5475,6 +5497,10 @@ import java.util.Map;
 
 import dev.jdtech.mpv.MPVLib;
 import xyz.doikki.videoplayer.player.AbstractPlayer;
+import xyz.doikki.videoplayer.player.AspectControlPlayer;
+
+import com.github.tvbox.osc.util.HawkConfig;
+import com.orhanobut.hawk.Hawk;
 import xyz.doikki.videoplayer.util.PlayerUtils;
 
 /**
@@ -5483,9 +5509,10 @@ import xyz.doikki.videoplayer.util.PlayerUtils;
  * libmpv 0.5.1 内含 FFmpeg 7.1（dav1d / vvc / libplacebo gpu-next）。
  * 只在 Android 8.0（API 26）以上可用，低版本或库缺失时自动回退 EXO。
  */
-public class MpvKernelPlayer extends AbstractPlayer implements MPVLib.EventObserver {
+public class MpvKernelPlayer extends AbstractPlayer implements MPVLib.EventObserver, AspectControlPlayer {
 
     private final Context mAppContext;
+    private final boolean mLive;          // live mode: minimal cache, avoid 20s delay
     private final Handler mMain = new Handler(Looper.getMainLooper());
 
     private boolean mInited = false;
@@ -5505,8 +5532,36 @@ public class MpvKernelPlayer extends AbstractPlayer implements MPVLib.EventObser
     private float mSpeed = 1f;
     private boolean mLooping = false;
 
+    private int mScaleType = 0;
+    private int mSrcW = 0;
+    private int mSrcH = 0;
+
+    /** MPV 内嵌字幕：只取文字交给 APP 字幕层，画面上的字幕由 mpv 关掉。 */
+    public interface SubtitleTextListener {
+        void onSubtitleText(String text);
+    }
+
+    private volatile String mSubText = "";
+    private volatile boolean mEmbeddedSub = false;
+    private SubtitleTextListener mSubTextListener;
+
+    /** mpv 加载失败时不会给 FILE_LOADED 事件，只靠事件会一直转圈，所以自己看门。 */
+    private static final int START_TIMEOUT_MS = 15000;
+    private final Runnable mStartTimeout = new Runnable() {
+        @Override
+        public void run() {
+            if (mReleased || !mInited) return;
+            if (!mPrepared) postError();
+        }
+    };
+
     public MpvKernelPlayer(Context context) {
+        this(context, false);
+    }
+
+    public MpvKernelPlayer(Context context, boolean live) {
         mAppContext = context.getApplicationContext();
+        mLive = live;
     }
 
     /** 设备是否支持 MPV：API>=26，并且 libmpv.so 真能加载（不靠目录判断，兼容 extractNativeLibs=false 的包）。 */
@@ -5554,7 +5609,13 @@ public class MpvKernelPlayer extends AbstractPlayer implements MPVLib.EventObser
             MPVLib.create(mAppContext);
             opt("vo", "gpu-next");
             opt("gpu-context", "android");
-            opt("hwdec", "mediacodec");
+            String tkCodec = "硬解码";
+            try {
+                tkCodec = Hawk.get(HawkConfig.IJK_CODEC, "硬解码");
+            } catch (Throwable ignored) {
+            }
+            boolean tkSoft = tkCodec != null && tkCodec.contains("软");
+            opt("hwdec", tkSoft ? "no" : "mediacodec");
             opt("hwdec-codecs", "h264,hevc,mpeg4,vp9,av1");
             opt("ao", "audiotrack");
             opt("config", "no");
@@ -5563,10 +5624,26 @@ public class MpvKernelPlayer extends AbstractPlayer implements MPVLib.EventObser
             opt("keep-open", "no");
             opt("input-default-bindings", "no");
             opt("osc", "no");
-            opt("keepaspect", "no");   // 关键：画面铺满 surface，比例交给上层 MeasureHelper（与 IJK/EXO 一致）
+            opt("keepaspect", "yes");  // 画面比例由 mpv 自己排版（letterbox/拉伸/裁剪），视图不再缩放
             opt("user-agent", "okhttp/3.15");
+            if (mLive) {
+                opt("cache", "no");
+                opt("demuxer-readahead-secs", "1");
+                opt("network-timeout", "10");
+            } else {
+                opt("cache", "yes");
+                opt("cache-secs", "20");
+                opt("demuxer-max-bytes", "67108864");
+                opt("demuxer-max-back-bytes", "33554432");
+                opt("network-timeout", "15");
+            }
+            opt("audio-pitch-correction", "yes");
+            opt("sid", "no");          // 内嵌字幕默认关：外挂字幕由 SubtitleView 单独画，避免两层字幕
+            opt("sub-auto", "no");
+            opt("volume-max", "100");
             MPVLib.init();
             mInited = true;
+            applyScale();
 
             obs("time-pos", MPVLib.MPV_FORMAT_DOUBLE);
             obs("duration", MPVLib.MPV_FORMAT_DOUBLE);
@@ -5604,6 +5681,8 @@ public class MpvKernelPlayer extends AbstractPlayer implements MPVLib.EventObser
             mPositionMs = 0L;
             mDurationMs = 0L;
             MPVLib.command(new String[]{"loadfile", path, "replace"});
+            mMain.removeCallbacks(mStartTimeout);
+            mMain.postDelayed(mStartTimeout, START_TIMEOUT_MS);
         } catch (Throwable t) {
             t.printStackTrace();
             postError();
@@ -5649,6 +5728,7 @@ public class MpvKernelPlayer extends AbstractPlayer implements MPVLib.EventObser
         }
         mPrepared = false;
         mSpeedBps = 0L;
+        mMain.removeCallbacks(mStartTimeout);
         stopTick();
     }
 
@@ -5675,10 +5755,15 @@ public class MpvKernelPlayer extends AbstractPlayer implements MPVLib.EventObser
     @Override
     public void release() {
         mReleased = true;
+        mMain.removeCallbacks(mStartTimeout);
         stopTick();
         try {
             if (mInited) {
                 MPVLib.removeObserver(this);
+                try {
+                    MPVLib.detachSurface();
+                } catch (Throwable ignored) {
+                }
                 MPVLib.destroy();
             }
         } catch (Throwable ignored) {
@@ -5792,6 +5877,18 @@ public class MpvKernelPlayer extends AbstractPlayer implements MPVLib.EventObser
                         }
                     }
                     if (bps > 0) mSpeedBps = bps;
+                    String st = getStrProp("sub-text");
+                    if (st == null) st = "";
+                    if (!st.equals(mSubText)) {
+                        mSubText = st;
+                        final String fst = st;
+                        mMain.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                if (mSubTextListener != null) mSubTextListener.onSubtitleText(fst);
+                            }
+                        });
+                    }
                 } catch (Throwable ignored) {
                 }
                 pollVideoSize();
@@ -5847,8 +5944,17 @@ public class MpvKernelPlayer extends AbstractPlayer implements MPVLib.EventObser
                 readVideoSize();
             }
             if (eventId == MPVLib.MPV_EVENT_FILE_LOADED) {
+                mMain.removeCallbacks(mStartTimeout);
                 mPrepared = true;
+                if (mEmbeddedSub) {
+                    try {
+                        MPVLib.setPropertyString("sid", "auto");
+                        MPVLib.setPropertyBoolean("sub-visibility", Boolean.FALSE);
+                    } catch (Throwable ignored) {
+                    }
+                }
                 mSpeedBps = 0L;
+                applyScale();
                 startTick();   // stop() 会停掉轮询，这里必须重启
                 readVideoSize();
                 // VO 配置完成通常比 FILE_LOADED 晚一点，补两次取尺寸，避免比例一直按父容器铺满
@@ -5947,6 +6053,160 @@ public class MpvKernelPlayer extends AbstractPlayer implements MPVLib.EventObser
     public void eventProperty(String name, String value) {
     }
 
+    // ---------------- 画面比例（MPV 自己排版） ----------------
+
+    @Override
+    public void onAspectSource(int videoWidth, int videoHeight) {
+        mSrcW = videoWidth;
+        mSrcH = videoHeight;
+        applyScale();
+    }
+
+    @Override
+    public void onScreenScale(int screenScaleType) {
+        mScaleType = screenScaleType;
+        applyScale();
+    }
+
+    /** 把 VideoView 的比例档位翻成 mpv 的排版参数。 */
+    private void applyScale() {
+        if (!mInited) return;
+        try {
+            boolean keepAspect = true;
+            String aspect = "no";
+            double panscan = 0;
+            switch (mScaleType) {
+                case 1: aspect = "16:9"; break;
+                case 2: aspect = "4:3"; break;
+                case 3: keepAspect = false; break;   // 填充：拉伸铺满
+                case 5: panscan = 1; break;          // 裁剪：铺满并居中裁边
+                case 4: break;                       // 原始：按 1:1 像素
+                default: break;                      // 默认：等比 + 黑边
+            }
+            MPVLib.setPropertyString("video-aspect-override", aspect);
+            MPVLib.setPropertyBoolean("keepaspect", keepAspect);
+            MPVLib.setPropertyDouble("panscan", panscan);
+            MPVLib.setPropertyString("video-unscaled", mScaleType == 4 ? "yes" : "no");
+            MPVLib.setPropertyDouble("video-align-x", Double.valueOf(0));
+            MPVLib.setPropertyDouble("video-align-y", Double.valueOf(0));
+        } catch (Throwable ignored) {
+        }
+    }
+
+    // ---------------- 音轨 / 字幕轨 ----------------
+
+    /** 解析 mpv 的 track-list，供播放页「音轨」菜单使用。 */
+    public TrackInfo getTrackInfo() {
+        TrackInfo info = new TrackInfo();
+        try {
+            int count = getIntProp("track-list/count");
+            int aid = getIntProp("aid");
+            int sid = getIntProp("sid");
+            for (int i = 0; i < count; i++) {
+                String type = getStrProp("track-list/" + i + "/type");
+                if (type == null || type.length() == 0) continue;
+                int id = getIntProp("track-list/" + i + "/id");
+                String title = getStrProp("track-list/" + i + "/title");
+                String lang = getStrProp("track-list/" + i + "/lang");
+                String name;
+                if (title != null && title.length() > 0) {
+                    name = title;
+                } else if (lang != null && lang.length() > 0) {
+                    name = lang;
+                } else {
+                    name = "轨道 " + id;
+                }
+                TrackInfoBean b = new TrackInfoBean();
+                b.trackId = id;
+                b.index = i;
+                b.groupIndex = i;
+                b.renderId = 0;
+                b.trackGroupId = 0;
+                b.language = lang == null ? "" : lang;
+                b.name = name;
+                if ("audio".equals(type)) {
+                    b.selected = (aid == id);
+                    info.addAudio(b);
+                } else if ("sub".equals(type)) {
+                    b.selected = (sid == id);
+                    info.addSubtitle(b);
+                } else if ("video".equals(type)) {
+                    b.selected = true;
+                    info.addVideo(b);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return info;
+    }
+
+    /** 切音轨（播放页弹窗回调）。 */
+    public void setTrack(TrackInfoBean bean) {
+        if (bean == null) return;
+        try {
+            if (mInited) MPVLib.setPropertyInt("aid", Integer.valueOf(bean.trackId));
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private String getStrProp(String key) {
+        try {
+            return MPVLib.getPropertyString(key);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    // ---------------- 内嵌字幕（文字走 APP 字幕层） ----------------
+
+    public void setSubtitleTextListener(SubtitleTextListener listener) {
+        mSubTextListener = listener;
+    }
+
+    /** 有没有内嵌字幕轨（给播放页「内嵌字幕」菜单判断）。 */
+    public boolean hasInternalSubtitle() {
+        try {
+            int count = getIntProp("track-list/count");
+            for (int i = 0; i < count; i++) {
+                if ("sub".equals(getStrProp("track-list/" + i + "/type"))) return true;
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
+    /** 选内嵌字幕轨（id 来自 track-list）。 */
+    public void setSubtitleTrack(int id) {
+        try {
+            if (!mInited) return;
+            MPVLib.setPropertyInt("sid", Integer.valueOf(id));
+            mEmbeddedSub = true;
+            MPVLib.setPropertyBoolean("sub-visibility", Boolean.FALSE);   // 不让 mpv 画，只解码取文字
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 关掉内嵌字幕（选了外挂字幕时调用），并把 APP 字幕层清空。 */
+    public void setEmbeddedSubtitle(boolean on) {
+        mEmbeddedSub = on;
+        try {
+            if (mInited) {
+                MPVLib.setPropertyString("sid", on ? "auto" : "no");
+                MPVLib.setPropertyBoolean("sub-visibility", Boolean.FALSE);
+            }
+        } catch (Throwable ignored) {
+        }
+        if (!on) {
+            mSubText = "";
+            mMain.post(new Runnable() {
+                @Override
+                public void run() {
+                    if (mSubTextListener != null) mSubTextListener.onSubtitleText("");
+                }
+            });
+        }
+    }
+
     private void postVideoSize() {
         final int w = mVideoW;
         final int h = mVideoH;
@@ -5987,13 +6247,23 @@ import xyz.doikki.videoplayer.player.PlayerFactory;
 /** MPV 内核工厂：注册给 dkplayer 的 VideoView 使用。 */
 public class MpvKernelPlayerFactory extends PlayerFactory<MpvKernelPlayer> {
 
+    private final boolean mLive;
+
+    private MpvKernelPlayerFactory(boolean live) {
+        mLive = live;
+    }
+
     public static MpvKernelPlayerFactory create() {
-        return new MpvKernelPlayerFactory();
+        return new MpvKernelPlayerFactory(false);
+    }
+
+    public static MpvKernelPlayerFactory create(boolean live) {
+        return new MpvKernelPlayerFactory(live);
     }
 
     @Override
     public MpvKernelPlayer createPlayer(Context context) {
-        return new MpvKernelPlayer(context);
+        return new MpvKernelPlayer(context, mLive);
     }
 }'''
 
@@ -6037,6 +6307,7 @@ def apply_mpv_kernel():
         log('MPV 内核：manifest 放行 dev.jdtech.mpv（minSdk 26，运行时判断）')
 
     # 3) 播放器适配层
+    write_text(jp('player/src/main/java/xyz/doikki/videoplayer/player/AspectControlPlayer.java'), TK_ASPECT_CONTROL_PLAYER)
     write_text(jp('app/src/main/java/com/github/tvbox/osc/player/MpvKernelPlayer.java'), TK_MPV_KERNEL_PLAYER)
     write_text(jp('app/src/main/java/com/github/tvbox/osc/player/MpvKernelPlayerFactory.java'), TK_MPV_KERNEL_FACTORY)
 
@@ -6173,6 +6444,372 @@ def apply_video_center():
         log('播放视图已居中（裁剪不再偏左上，%d 个布局）' % changed)
     else:
         log('播放视图已居中，跳过')
+
+
+def apply_mpv_scale_owner():
+    """让 MPV 内核自己排版画面，VideoView 不再缩放视图。
+
+    原来比例是靠「按视频宽高改视图尺寸」实现的，MPV 又把画面拉伸铺满 surface，
+    两层缩放叠加：切裁剪时视图比父容器高，出现上黑边 + 底部被切、整体偏移。
+    这里加一个 AspectControlPlayer 接口：实现它的内核，VideoView 只把宽高和比例档位
+    下发过去，视图保持铺满，由内核在整屏 surface 里做 letterbox / 拉伸 / panscan 裁剪。
+    对 EXO / IJK 完全无影响（它们不实现这个接口，走的还是原来的视图缩放）。"""
+    L = chr(10)
+    p = jp('player/src/main/java/xyz/doikki/videoplayer/player/VideoView.java')
+    t = read_text(p)
+    if 'AspectControlPlayer' in t:
+        log('   = 比例归属（MPV 自排版）已存在，跳过')
+        return
+
+    a = ('        mVideoSize[0] = videoWidth;' + L
+         + '        mVideoSize[1] = videoHeight;' + L)
+    if t.count(a) != 1:
+        fail('比例归属锚点丢失：onVideoSizeChanged 头部', 'apply_mpv_scale_owner')
+    t = t.replace(a, a
+        + '        if (mMediaPlayer instanceof AspectControlPlayer) {' + L
+        + '            // 这类内核在 surface 内部自己排版，视图保持铺满，避免双重缩放' + L
+        + '            ((AspectControlPlayer) mMediaPlayer).onScreenScale(mCurrentScreenScaleType);' + L
+        + '            ((AspectControlPlayer) mMediaPlayer).onAspectSource(videoWidth, videoHeight);' + L
+        + '            return;' + L
+        + '        }' + L, 1)
+
+    b = ('    public void setScreenScaleType(int screenScaleType) {' + L
+         + '        mCurrentScreenScaleType = screenScaleType;' + L)
+    if t.count(b) != 1:
+        fail('比例归属锚点丢失：setScreenScaleType', 'apply_mpv_scale_owner')
+    t = t.replace(b, b
+        + '        if (mMediaPlayer instanceof AspectControlPlayer) {' + L
+        + '            ((AspectControlPlayer) mMediaPlayer).onScreenScale(screenScaleType);' + L
+        + '        }' + L, 1)
+    write_text(p, t)
+    log('   + 比例归属：MPV 自排版，VideoView 不再缩放视图')
+
+
+def apply_mpv_track_bridge():
+    """播放页「音轨」菜单接上 MPV：原来只认 IJK/EXO，MPV 下点音轨直接弹「没有音轨」。"""
+    L = chr(10)
+    p = jp('app/src/main/java/com/github/tvbox/osc/ui/fragment/PlayFragment.java')
+    t = read_text(p)
+    if 'import com.github.tvbox.osc.player.MpvKernelPlayer;' not in t:
+        a = 'import com.github.tvbox.osc.player.IjkMediaPlayer;'
+        if t.count(a) != 1:
+            fail('音轨菜单锚点丢失：PlayFragment import', 'apply_mpv_track_bridge')
+        t = t.replace(a, a + L + 'import com.github.tvbox.osc.player.MpvKernelPlayer;', 1)
+        write_text(p, t)
+    if '((MpvKernelPlayer)mediaPlayer).getTrackInfo()' in t:
+        log('   = 音轨菜单（MPV）已接，跳过')
+        return
+
+    b = ('        if (mediaPlayer instanceof ExoPlayer) {' + L
+         + '            trackInfo = ((ExoPlayer)mediaPlayer).getTrackInfo();' + L
+         + '        }')
+    if t.count(b) != 1:
+        fail('音轨菜单锚点丢失：getTrackInfo 分支', 'apply_mpv_track_bridge')
+    t = t.replace(b, b + L
+        + '        if (mediaPlayer instanceof MpvKernelPlayer) {' + L
+        + '            trackInfo = ((MpvKernelPlayer)mediaPlayer).getTrackInfo();' + L
+        + '        }', 1)
+
+    c = '                    if (mediaPlayer instanceof ExoPlayer)((ExoPlayer)mediaPlayer).setTrack(value,progressKey);'
+    if t.count(c) != 1:
+        fail('音轨菜单锚点丢失：setTrack 调用', 'apply_mpv_track_bridge')
+    t = t.replace(c, c + L
+        + '                    if (mediaPlayer instanceof MpvKernelPlayer)((MpvKernelPlayer)mediaPlayer).setTrack(value);', 1)
+
+    d = '                    if(mediaPlayer instanceof IjkMediaPlayer)mediaPlayer.seekTo(progress);'
+    if t.count(d) != 1:
+        fail('音轨菜单锚点丢失：切轨后 seekTo', 'apply_mpv_track_bridge')
+    t = t.replace(d, '                    mediaPlayer.seekTo(progress);   // 切轨后回到原进度（MPV 也走这里）', 1)
+
+    write_text(p, t)
+    log('   + 音轨菜单：MPV 的 track-list 已接进播放页弹窗')
+
+
+def apply_mpv_subtitle_bridge():
+    """MPV 内嵌字幕接到 APP 字幕层：mpv 只取字幕文字（sub-text），画面上不画，
+    文字交给 SimpleSubtitleView —— 字号、颜色、描边全按 APP 的字幕设置走。
+    ASS 特效字幕 / 蓝光图片字幕拿不到文字，这类仍只有 mpv 自己能画（此时保留 mpv 渲染）。"""
+    L = chr(10)
+
+    # ---- ① 字幕视图：开放一个「内核给文字」的入口 ----
+    pv = jp('app/src/main/java/com/github/tvbox/osc/subtitle/widget/SimpleSubtitleView.java')
+    tv = read_text(pv)
+    if 'showKernelSubtitleText' in tv:
+        log('   = 字幕层内核入口已存在，跳过')
+    else:
+        a = '    private String formatText(String text) {'
+        if tv.count(a) != 1:
+            fail('字幕层锚点丢失：formatText', 'apply_mpv_subtitle_bridge')
+        tv = tv.replace(a,
+            '    /** 内核（MPV）内嵌字幕：只给文字，样式仍由本视图（字号/颜色/描边）决定。 */' + L
+            + '    public void showKernelSubtitleText(String text) {' + L
+            + '        if (text == null || text.length() == 0) {' + L
+            + '            setText(EMPTY_TEXT);' + L
+            + '        } else {' + L
+            + '            setText(Html.fromHtml(formatText(text)));' + L
+            + '        }' + L
+            + '    }' + L + L
+            + a, 1)
+        write_text(pv, tv)
+        log('   + 字幕层：已开 showKernelSubtitleText 入口')
+
+    # ---- ② 播放页：内嵌字幕菜单接 MPV ----
+    pf = jp('app/src/main/java/com/github/tvbox/osc/ui/fragment/PlayFragment.java')
+    t = read_text(pf)
+    if 'import com.github.tvbox.osc.player.MpvKernelPlayer;' not in t:
+        a0 = 'import com.github.tvbox.osc.player.IjkMediaPlayer;'
+        if t.count(a0) != 1:
+            fail('播放页锚点丢失：MpvKernelPlayer import', 'apply_mpv_subtitle_bridge')
+        t = t.replace(a0, a0 + L + 'import com.github.tvbox.osc.player.MpvKernelPlayer;', 1)
+        write_text(pf, t)
+    if 'showKernelSubtitleText' in t:
+        log('   = 播放页内嵌字幕（MPV）已接，跳过')
+        return
+
+    # 2.1 「有没有内嵌字幕」
+    a = '        boolean hasInternal = mController.mSubtitleView.hasInternal || hasExoInternalSubtitle(mediaPlayer);'
+    if t.count(a) != 1:
+        fail('播放页锚点丢失：hasInternal', 'apply_mpv_subtitle_bridge')
+    t = t.replace(a,
+        '        boolean hasInternal = mController.mSubtitleView.hasInternal || hasExoInternalSubtitle(mediaPlayer)' + L
+        + '                || (mediaPlayer instanceof MpvKernelPlayer && ((MpvKernelPlayer) mediaPlayer).hasInternalSubtitle());', 1)
+
+    # 2.2 取轨道
+    a = ('        } else if (mediaPlayer instanceof ExoPlayer) {' + L
+         + '            trackInfo = ((ExoPlayer) mediaPlayer).getTrackInfo();' + L
+         + '        }' + L
+         + '        if (trackInfo == null) {' + L
+         + '            Toast.makeText(mContext, "没有内置字幕", Toast.LENGTH_SHORT).show();')
+    if t.count(a) != 1:
+        fail('播放页锚点丢失：内嵌字幕 getTrackInfo', 'apply_mpv_subtitle_bridge')
+    t = t.replace(a, ('        } else if (mediaPlayer instanceof ExoPlayer) {' + L
+         + '            trackInfo = ((ExoPlayer) mediaPlayer).getTrackInfo();' + L
+         + '        } else if (mediaPlayer instanceof MpvKernelPlayer) {' + L
+         + '            trackInfo = ((MpvKernelPlayer) mediaPlayer).getTrackInfo();' + L
+         + '        }' + L
+         + '        if (trackInfo == null) {' + L
+         + '            Toast.makeText(mContext, "没有内置字幕", Toast.LENGTH_SHORT).show();'), 1)
+
+    # 2.3 点击切换
+    a = ('                    } else if (mediaPlayer instanceof ExoPlayer) {' + L
+         + '                        mController.mSubtitleView.setVisibility(View.GONE);')
+    if t.count(a) != 1:
+        fail('播放页锚点丢失：内嵌字幕分支', 'apply_mpv_subtitle_bridge')
+    t = t.replace(a, ('                    } else if (mediaPlayer instanceof MpvKernelPlayer) {' + L
+         + '                        // MPV：画面上的字幕关掉，只取文字交给 APP 字幕层' + L
+         + '                        final MpvKernelPlayer mpv = (MpvKernelPlayer) mediaPlayer;' + L
+         + '                        mController.mSubtitleView.setVisibility(View.VISIBLE);' + L
+         + '                        mController.mSubtitleView.isInternal = true;' + L
+         + '                        mController.mSubtitleView.showKernelSubtitleText("");' + L
+         + '                        mpv.setSubtitleTextListener(new MpvKernelPlayer.SubtitleTextListener() {' + L
+         + '                            @Override' + L
+         + '                            public void onSubtitleText(final String text) {' + L
+         + '                                if (mController == null || mController.mSubtitleView == null) return;' + L
+         + '                                mController.mSubtitleView.showKernelSubtitleText(text);' + L
+         + '                            }' + L
+         + '                        });' + L
+         + '                        mpv.setSubtitleTrack(value.trackId);' + L
+         + '                    } else if (mediaPlayer instanceof ExoPlayer) {' + L
+         + '                        mController.mSubtitleView.setVisibility(View.GONE);'), 1)
+
+    # 2.4 选外挂字幕时关掉 MPV 内嵌
+    a = ('    void setSubtitle(String path) {' + L
+         + '        if (path != null && path .length() > 0) {' + L)
+    if t.count(a) != 1:
+        fail('播放页锚点丢失：setSubtitle', 'apply_mpv_subtitle_bridge')
+    t = t.replace(a, ('    void setSubtitle(String path) {' + L
+         + '        if (path != null && path .length() > 0) {' + L
+         + '            try {' + L
+         + '                if (mVideoView.getMediaPlayer() instanceof MpvKernelPlayer) {' + L
+         + '                    ((MpvKernelPlayer) mVideoView.getMediaPlayer()).setEmbeddedSubtitle(false);' + L
+         + '                }' + L
+         + '            } catch (Throwable ignored) {' + L
+         + '            }' + L), 1)
+
+    write_text(pf, t)
+    log('   + 内嵌字幕：MPV 文字已接进 APP 字幕层（字号/颜色/描边跟着设置走）')
+
+
+def apply_live_mpv():
+    """直播也支持 MPV 内核：原来直播的「播放解码」只有 ijk硬解 / ijk软解 / exo 三项。
+
+    1) 直播解码列表追加 mpv（仅当设备支持 libmpv 才追加，老机器不会多出点不动的项）；
+    2) LivePlayerManager 加第 4 档（索引 3 = mpv），选中/记忆/失败回退走同一条路；
+    3) 直播配置带 live=true，MPV 拿到后把 20s 缓冲压到最低（直播要低延迟，不要抗抖动）。"""
+    L = chr(10)
+
+    ac = jp('app/src/main/java/com/github/tvbox/osc/api/ApiConfig.java')
+    t = read_text(ac)
+    if 'playerDecoderItems.add("mpv")' in t:
+        log('   = live decoder list already has mpv, skip')
+    else:
+        a = '        ArrayList<String> playerDecoderItems = new ArrayList<>(Arrays.asList("ijk硬解", "ijk软解", "exo"));'
+        if t.count(a) != 1:
+            fail('live mpv anchor lost: decoder list', 'apply_live_mpv')
+        t = t.replace(a, a + L
+                      + '        try {' + L
+                      + '            if (com.github.tvbox.osc.player.MpvKernelPlayer.isSupported(com.github.tvbox.osc.base.App.getInstance())) {' + L
+                      + '                playerDecoderItems.add("mpv");' + L
+                      + '            }' + L
+                      + '        } catch (Throwable ignored) {' + L
+                      + '        }', 1)
+        write_text(ac, t)
+        log('   + live: decoder list got 4th item mpv')
+
+    lm = jp('app/src/main/java/com/github/tvbox/osc/bean/LivePlayerManager.java')
+    t = read_text(lm)
+    if 'case 3:' in t:
+        log('   = LivePlayerManager already has mpv, skip')
+    else:
+        a = '            defaultPlayerConfig.put("sc", Hawk.get(HawkConfig.LIVE_PLAY_SCALE, 0));'
+        if t.count(a) != 1:
+            fail('live mpv anchor lost: init cfg', 'apply_live_mpv')
+        t = t.replace(a, a + L + '            defaultPlayerConfig.put("live", true);' + L
+                      + '            if (defaultPlayerConfig.optInt("pl", 2) == 3 && !tvboxMpvOk()) {' + L
+                      + '                defaultPlayerConfig.put("pl", 2);' + L
+                      + '            }', 1)
+
+        a2 = '                case 2:\n                    playerTypeIndex = 2;\n                    break;'
+        if t.count(a2) != 1:
+            fail('live mpv anchor lost: getLivePlayerType', 'apply_live_mpv')
+        t = t.replace(a2, a2 + '\n                case 3:\n                    playerTypeIndex = 3;\n                    break;', 1)
+
+        a3 = '                case 2:\n                    playerConfig.put("pl", 2);\n                    playerConfig.put("ijk", "软解码");\n                    break;'
+        if t.count(a3) != 1:
+            fail('live mpv anchor lost: changeLivePlayerType', 'apply_live_mpv')
+        t = t.replace(a3, a3 + '\n                case 3:\n                    playerConfig.put("pl", 3);\n                    playerConfig.put("ijk", "硬解码");\n                    break;', 1)
+
+        a4 = 'int switchPlayerType = (playerType == 1) ? 2 : (playerType == 2) ? 1 : playerType;'
+        if t.count(a4) != 1:
+            fail('live mpv anchor lost: switchLivePlayer', 'apply_live_mpv')
+        t = t.replace(a4, 'int switchPlayerType = tvboxNextPlayerType(playerType);', 1)
+        helper = ('' + L
+                  + '    private static boolean tvboxMpvOk() {' + L
+                  + '        try {' + L
+                  + '            return com.github.tvbox.osc.player.MpvKernelPlayer.isSupported(com.github.tvbox.osc.base.App.getInstance());' + L
+                  + '        } catch (Throwable t) {' + L
+                  + '            return false;' + L
+                  + '        }' + L
+                  + '    }' + L + L
+                  + '    private static int tvboxNextPlayerType(int playerType) {' + L
+                  + '        if (tvboxMpvOk()) return (playerType == 1) ? 2 : (playerType == 2) ? 3 : 1;' + L
+                  + '        return (playerType == 1) ? 2 : (playerType == 2) ? 1 : playerType;' + L
+                  + '    }' + L)
+        k = t.rfind('}')
+        t = t[:k] + helper + t[k:]
+        write_text(lm, t)
+        log('   + live: LivePlayerManager supports 4th slot mpv (remember/switch/fallback)')
+
+    ph = jp('app/src/main/java/com/github/tvbox/osc/util/PlayerHelper.java')
+    t = read_text(ph)
+    if 'MpvKernelPlayerFactory.create(playerCfg' in t:
+        log('   = live flag already wired, skip')
+    else:
+        a = ('            Hawk.put(HawkConfig.IJK_CODEC, ijkCode);   // MPV 初始化时读全局设置，这里同步一下' + L
+             + '            playerFactory = MpvKernelPlayerFactory.create();')
+        if t.count(a) != 1:
+            fail('live mpv anchor lost: PlayerHelper live flag', 'apply_live_mpv')
+        t = t.replace(a, ('            Hawk.put(HawkConfig.IJK_CODEC, ijkCode);   // MPV 初始化时读全局设置，这里同步一下' + L
+             + '            playerFactory = MpvKernelPlayerFactory.create(playerCfg != null && playerCfg.optBoolean("live", false));'), 1)
+        write_text(ph, t)
+        log('   + live: live flag passed to mpv factory')
+
+
+def apply_ui_unify():
+    """播放页控件在所有内核下统一：同样的按钮、同样的入口，内核没有的能力才隐藏。
+
+    改三处：
+      ① 音轨/视轨按钮原来只对 IJK(1)/EXO(2) 显示，MPV(3) 下直接没了 → 现在也显示；
+      ② 「硬解/软解」按钮原来只在 IJK 下出现，MPV 也能软硬解 → 现在也出现，
+         并且切档时把选择同步进全局设置，MPV 重新初始化直接读得到；
+      ③ 视轨切换菜单补 MPV 分支（原来点开只会弹「没有视轨」）。"""
+    L = chr(10)
+
+    # ① VodController 按钮显隐
+    vc = jp('app/src/main/java/com/github/tvbox/osc/player/controller/VodController.java')
+    t = read_text(vc)
+    if 'mPlayerIJKBtn.setVisibility((playerType == 1 || playerType == 3)' in t:
+        log('   = 播放页控件（按钮显隐）已统一，跳过')
+    else:
+        a = '            mPlayerIJKBtn.setVisibility(playerType == 1 ? VISIBLE : GONE);'
+        if t.count(a) != 1:
+            fail('控件统一锚点丢失：解码按钮', 'apply_ui_unify')
+        t = t.replace(a, '            mPlayerIJKBtn.setVisibility((playerType == 1 || playerType == 3) ? VISIBLE : GONE);', 1)
+
+        a = '            mAudioTrackBtn.setVisibility((playerType == 1 || playerType == 2) ? VISIBLE : GONE);'
+        if t.count(a) != 1:
+            fail('控件统一锚点丢失：音轨按钮', 'apply_ui_unify')
+        t = t.replace(a, '            mAudioTrackBtn.setVisibility((playerType == 1 || playerType == 2 || playerType == 3) ? VISIBLE : GONE);', 1)
+
+        a = '            mVideoTrackBtn.setVisibility((playerType == 1 || playerType == 2) ? VISIBLE : GONE);'
+        if t.count(a) != 1:
+            fail('控件统一锚点丢失：视轨按钮', 'apply_ui_unify')
+        t = t.replace(a, '            mVideoTrackBtn.setVisibility((playerType == 1 || playerType == 2 || playerType == 3) ? VISIBLE : GONE);', 1)
+        write_text(vc, t)
+        log('   + 播放页控件：音轨/视轨/解码按钮对 MPV 一并显示')
+
+    # ② MPV 支持切视轨
+    mp = jp('app/src/main/java/com/github/tvbox/osc/player/MpvKernelPlayer.java')
+    t = read_text(mp)
+    if 'setVideoTrack' not in t:
+        a = '    /** 关掉内嵌字幕'
+        if t.count(a) != 1:
+            fail('控件统一锚点丢失：MpvKernelPlayer', 'apply_ui_unify')
+        t = t.replace(a,
+            '    /** 切视轨（id 来自 track-list）。 */' + L
+            + '    public void setVideoTrack(int id) {' + L
+            + '        try {' + L
+            + '            if (mInited) MPVLib.setPropertyInt("vid", Integer.valueOf(id));' + L
+            + '        } catch (Throwable ignored) {' + L
+            + '        }' + L
+            + '    }' + L + L
+            + a, 1)
+        write_text(mp, t)
+        log('   + MPV 内核：已支持切视轨（vid）')
+
+    # ③ 视轨菜单接 MPV
+    pf = jp('app/src/main/java/com/github/tvbox/osc/ui/fragment/PlayFragment.java')
+    t = read_text(pf)
+    if 'setVideoTrack' in t:
+        log('   = 视轨菜单（MPV）已接，跳过')
+    else:
+        a = ('        } else if (mediaPlayer instanceof ExoPlayer) {' + L
+             + '            trackInfo = ((ExoPlayer) mediaPlayer).getTrackInfo();' + L
+             + '        }' + L
+             + '        if (trackInfo == null || trackInfo.getVideo().isEmpty()) {')
+        if t.count(a) != 1:
+            fail('控件统一锚点丢失：视轨 getTrackInfo', 'apply_ui_unify')
+        t = t.replace(a, ('        } else if (mediaPlayer instanceof ExoPlayer) {' + L
+             + '            trackInfo = ((ExoPlayer) mediaPlayer).getTrackInfo();' + L
+             + '        } else if (mediaPlayer instanceof MpvKernelPlayer) {' + L
+             + '            trackInfo = ((MpvKernelPlayer) mediaPlayer).getTrackInfo();' + L
+             + '        }' + L
+             + '        if (trackInfo == null || trackInfo.getVideo().isEmpty()) {'), 1)
+
+        a = ('                    } else if (mediaPlayer instanceof ExoPlayer) {' + L
+             + '                        ((ExoPlayer) mediaPlayer).setTrack(value, "");' + L
+             + '                    }')
+        if t.count(a) != 1:
+            fail('控件统一锚点丢失：视轨切换', 'apply_ui_unify')
+        t = t.replace(a, ('                    } else if (mediaPlayer instanceof ExoPlayer) {' + L
+             + '                        ((ExoPlayer) mediaPlayer).setTrack(value, "");' + L
+             + '                    } else if (mediaPlayer instanceof MpvKernelPlayer) {' + L
+             + '                        ((MpvKernelPlayer) mediaPlayer).setVideoTrack(value.trackId);' + L
+             + '                    }'), 1)
+        write_text(pf, t)
+        log('   + 视轨菜单：MPV 的 track-list 已接进播放页弹窗')
+
+    # ④ 解码档位同步给 MPV（MPV 初始化读全局设置）
+    ph = jp('app/src/main/java/com/github/tvbox/osc/util/PlayerHelper.java')
+    t = read_text(ph)
+    if 'HawkConfig.IJK_CODEC, ijkCode' not in t:
+        a = '        } else if (playerType == 3 && MpvKernelPlayer.isSupported(com.github.tvbox.osc.base.App.getInstance())) {' + L
+        if t.count(a) < 1:
+            fail('控件统一锚点丢失：PlayerHelper MPV 分支', 'apply_ui_unify')
+        t = t.replace(a, '        } else if (playerType == 3 && MpvKernelPlayer.isSupported(com.github.tvbox.osc.base.App.getInstance())) {' + L
+                      + '            Hawk.put(HawkConfig.IJK_CODEC, ijkCode);   // MPV 初始化时读全局设置，这里同步一下' + L, 1)
+        write_text(ph, t)
+        log('   + 解码档位：切硬解/软解时同步给 MPV')
 
 
 def apply_version_code():
@@ -7159,6 +7796,11 @@ def main():
     _step('apply_parse_cache', apply_parse_cache)  # U125：解析结果 5 分钟缓存
     _step('apply_proguard_cleanup', apply_proguard_cleanup)  # U126：清 exoplayer2 死规则
     _step('apply_mpv_kernel', apply_mpv_kernel)  # U127：MPV 内核（第三内核，可选）
+    _step('ui_unify', apply_ui_unify)
+    _step('live_mpv', apply_live_mpv)
+    _step('mpv_subtitle_bridge', apply_mpv_subtitle_bridge)
+    _step('mpv_track_bridge', apply_mpv_track_bridge)
+    _step('mpv_scale_owner', apply_mpv_scale_owner)
     _step('play_view_center', apply_video_center)
     _step('self_check', self_check)
     _step('audit_cross_ref', audit_cross_ref)
