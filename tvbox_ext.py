@@ -26,8 +26,96 @@
 #   云端编译日志第一行会打印：脚本版本 · 总行数 · 文件指纹(前8位)
 #   同一版本号而指纹不同 = 文件被改过；指纹也不同 = 换了另一个文件
 # ============================================================================
-# U129  MPV 内核：画面比例交给 MeasureHelper（keepaspect=no，裁剪/填充/16:9/原始 全部生效）；网速读 cache-speed，不再 0bps
-# U135  直播内核也支持 MPV（解码列表第 4 项 + 低延迟直播参数）
+# U208  内核复检：MPV 复用实例复位倍速/暂停/静音并清零缓冲计数；EXO 报错先退回自适应码率
+# U215  IPv4 全部前置、IPv6 全部后置（手机网络 IPv6 优先会先撞坏 v6，等满超时才回落）；连接超时 15s→10s
+# U216  接口源(type0/1)首页空白：CustomDns 绕过 OkDns，IPv4 前置/缓存对它全没生效 → 统一委托 OkDns；
+#       OkDns 给坏 DoH 兜底；连接超时 10s 真正落地（以前被 base.newBuilder 继承成 20s）；首页失败协议降档 http 重试一次
+# U217  播放页底栏一进来就全摊开：U212 的旋转恢复无条件 setVisibility(VISIBLE) → 改为只做状态校正，
+#       守「点屏幕才出」（含 alpha 残影判定）；搜索失败也走 http 降档，别让源在结果里消失
+# U218  单站搜索内容少：苹果CMS 一页只回 20 条、APP 从不翻页（实测 total=60 只拿到 20）→
+#       type1 自己按 pg 翻页合并（上限 3 页 / 60 条）+ 分页失败换 http + 相关度重排
+# U219  MPV 进度条偶尔拖不动：seekTo 固定 absolute+exact + 未开 force-seekable + 缓存只 8s →
+#       按流类型选模式（m3u8 走 keyframes）、开 force-seekable/seekable-cache、缓存 12s、1.6s 补发
+# U220  切内核后闪退：libmpv 全是 native 静态方法，Java 侧无状态保护 → 复用失败会叠着 create、
+#       release 会往已销毁 handle 发命令、autoRetry 60s 内能来回切内核 → 加生命周期闸门 + 切换串行化
+# U221  首页 type1「又加载不出来」：Cloudflare 挑战回来的是 200+HTML、解析出空分类，不触发 onError，
+#       降级路径永远走不到 → 内容无效也换协议重试一次，并把能通的协议记住
+# U222  复检收尾：MPV 观察者（静态 List 不去重）随切集累积 → release 无条件摘、init 前先摘再挂；
+#       首页空分类换协议限定 type1，XML 站不折腾
+# U223  骨架归位：撤掉按 sourceKey 记忆协议（替源做决定），降级防抖改 15 秒时间窗
+#       （原来永久 HashSet → 降过一次终身不再降，正是「第一次好了后来又空」），失败时有缓存不清首页
+# U224  代码与 U223 完全相同（零行为改动）：只把 versionName 写成 1.0.0-U224，
+#       装完在「设置-关于」里能一眼确认手上是哪一版
+# U225  点「设置」闪退真凶：DoH 名称列表只在配置解析成功时才被填充（U190 起关闭态也不填），
+#       设置页却直接 dnsHttpsList.get(DOH_URL) → 空列表 get(0) 越界。列表声明即带「关闭」+
+#       关闭态也铺列表 + 设置页改安全取值。与首页源异常是同一根因：配置一失败，设置必崩
+# U226  蜘蛛源（type3，jar 里 csp_XBPQ 这类模板）分类空白的骨架侧加固：首页/分类列表两条
+#       蜘蛛回调的 finally 原来裸露，蜘蛛回 HTML 或半截 JSON 时异常直接炸线程池线程；
+#       现在整体兜住 + 「没分类也没内容」的空壳判该源失败。不碰任何模板/站点规则
+# U227  竖屏底栏重排：片头/片尾（连 00:00 槽）收进「更多」，重播直接露出来；横屏一个不动
+# U228  切内核后 native 闪退真凶：VideoView.startPlay 是「initPlayer → addDisplay」，
+#       MPV 复用分支却在 initPlayer 里贴 mLastSurface —— 那是上一轮已被 removeView 的
+#       RenderView 的 Surface（TextureView 那路 isValid 仍为 true），vo 往死 surface 送帧
+#       必崩。改成复用不贴旧 surface、setSurface(null) 主动 detach、release 清引用
+# U229  直播卡顿：MPV 直播原来 cache=no+预读1s（无缓冲垫，抖一下就停）→ 开缓存但不等缓存；
+#       EXO 直播套用点播口径（卡顿后等 3 秒才恢复）→ 直播专用 3s/15s/1s/1s
+# U233  MPV 按设备能力开 HDR 直通（target-colorspace-hint）与音频直通（audio-spdif），不支持则一项不设
+# U232  预判补协议硬边界：rtsp/rtmp/rtp 直上 MPV（包内无 RTSP 扩展、media3 无 RTMP/RTP）；后缀补 .asf
+# U231  起播前按容器后缀预判内核：rmvb/rm/wmv/avi/vob/iso/divx/ogm 直上 MPV，避开必然失败一次再切
+# U230  直播流程加固：换台不撤旧的「10 秒自动换源」任务 → 手动切台后被旧任务再换一次；
+#       退出页面漏撤同一任务；EXO 直播还留着回看缓冲、且是字节优先而非时间优先
+# U214  双栈：IPv4/IPv6 两族全留并交替排序（v4 打头、v6 紧随）；连接超时 30s→15s 让不通的族快速让位
+# U213  内核入口收敛：设置页与底栏只留「自动 / EXO / MPV」，顺序固定，外播项不进列表
+# U212  旋转补全：竖→横后强制恢复底栏并重置自动隐藏计时；方向变化额外 300ms 补刷比例
+# U211  旋转比例：竖屏排版不再两边甩锅（MPV keepaspect=false 已交给 View 层，View 层却跳过 MPV）→ 取消跳过 + 横屏复位 + 旋转后延迟补量
+# U210  解析提速：DNS 解析结果缓存 90s（DoH 每次都是 HTTPS 往返）；腾讯/阿里 DoH 补 bootstrap 固定 IP；配置 doh 列表为空时回落地内置
+# U209  片内广告剔除纠偏：CUE-OUT 未闭合不再吞正片（暂存→CUE-IN 确认才删 / 60 片超限回滚）；HLS 地址识别放宽到 /hls/ 与 type=m3u8
+# U207  竖屏底栏留白：音轨/视轨不再用 INVISIBLE 占位（切内核时会把空白刷出来），竖屏横滑归零
+# U206  MPV 起播提速（水位 2→1s、预读 4→2s、缓冲 20→32MB、hls-bitrate=max）+ 压缓冲 3 次自动抬到 64MB；
+#       EXO 默认挑最高码率轨道（清晰度对齐 MPV），卡死时退回自适应
+# U205  内核兜底恢复为「EXO↔MPV 双向、只改内存不落盘、复用已解析地址」；json 解析 type1/2/3 补 12/12/15 秒看门狗；
+#       底栏三连清理改两次（数量不变不动），删完复位横滑位置
+# U204  首页封面全变彩色色块：ImgUtil 补默认随机 UA / proxy 转换 / 豆瓣 Referer / Host / 失败重试一次
+# U192  jar 源 homeContent 回空时清 spider 缓存重载再试一次（相对 jar 一次失败就永久空的问题）
+# U191  首页接口返回空时，用浏览器 UA 再请求一次（同一源只试一次；治「对 okhttp UA 回空」的接口）
+# U190  撤「文件」入口与顶部诊断串；DoH 关闭态不再构建 url=null 的客户端（首页域名解析失败的疑似真因）
+# U189  接口源规整：认 video.sites 嵌套 + type 缺失不崩 + 首页返回剥 BOM/截 JSON 片段
+# U188  对齐 t 原作：取消「源名≤3字且以搜结尾就跳过首页加载」的拦截（这就是同源 t 有分类、q 没分类的直接原因）；撤掉自动跳源
+# U187  首页空分类定性：暂停自动跳源 + Toast 接口原始返回前 60 字（定位用，用完撤）
+# U186  底栏补「文件」入口（本地视频列表，点一条就地播）；起播 4s 采一次真实分辨率存 Hawk（只记不改）
+# U174  修去广告内置域名：开关关着时反而会装、开着一条不装（少拦 55 条），改成无条件预装+去重
+# U173  弹幕透明度下限回上游 10%；外播回上游 7 项（撤掉外接 mpv + 「其他应用」，不写 MpvPlayer.java）
+# U172  去广告「开启后」四项优化：浮层脚本 innerText→textContent+限 1500 节点；
+#       isEmpty 五类判空；内置域名改「开着就合并+逐条去重」（原来会叠两遍）；
+#       摘掉 cdn.bootcss.com / ae01.alicdn.com 两个公共 CDN；解析页 URL 缓存限 2000 条
+# U171  订阅加载回归上游（ApiConfig 不碰）；只保留控制栏延迟任务清理
+# U170  已撤销：订阅加载交回上游，不做判定放宽/系统DNS重试/额外提示
+# U169  网速显示改本应用口径（原来取的是整机流量，1-2M 可能不是播放器在下）
+# U168  缓冲策略：MPV 等 2s 开播/缓存 20MB·10s，EXO 起播 10s/上限 30s/卡后 3s
+# U167  渲染层 TextureView→SurfaceView（EXO 变清晰、MPV 更省性能）；
+#       边缘让位区 40→56dp；系统栏回收 300ms→2.5s（侧滑退出不再「像死机」）
+# U166  旋屏按钮统一：时长未上报时也显示（EXO 有、自动/MPV 没有的那个按钮）
+# U165  暂停切比例画面错位：尺寸变化时若未在播放，发 frame-step 强制重绘一帧
+# U164  内核菜单去掉「其他」；切内核预置视频尺寸（EXO↔MPV 不再左右抖）；MPV 流畅优先参数（gpu/双线性/丢帧）
+# U163  投屏按钮恢复上游 SDK<30 隐藏（重排布局时被写成恒显示，低版本会多一个点了没反应的键）
+# U162  直播「播放解码」菜单补回 MPV 入口；底栏内核只显示 EXO/MPV/自动 三个纯名字；MPV 起播转圈、出画面收圈
+# U161  直播页控件换 MyVideoView（与点播同款）；亮度/音量/比例全部回归上游，MPV 与 EXO 共用同一段代码
+# U159  亮度彻底去蒙版：EXO 用 window.screenBrightness，MPV 用自身 brightness 属性（内部调光，不压层次、不发灰）
+# U158  MPV 也回 TextureView：亮度对 SurfaceView 无效、音量时有时无、手势被 surface 吃掉——EXO 全好就是因为它走纹理；渲染层统一 + 尺寸回传 + 视频层内亮度蒙版
+# U157  MPV 手感：SurfaceView 改按比例 contain + 居中（竖屏画面不再跑上面）、滑动音量同步下发 mpv
+# U156  启用项目自带的 Python 运行时（Chaquopy 14 + python64 变体）：pip 装 requests/lxml 等、并入 pyramid 的 base/spider，让「我要吃瓜」这类 type:3+.py 源在同一个包里出内容；渲染/片头片尾同 U155
+# U155  底栏片头/片尾只有 00:00 没有汉字：MPV 准备时时长为 0 把汉字按钮藏了、槽没藏；改为同生同死 + 1.5s 复查
+# U154  MPV 的 SurfaceView 改为固定铺满父容器（原来按视频比例缩，导致控制层跟着缩：上下滑音量/亮度失效、底部菜单变位、切集画面跳）
+# U153  清渲染死代码：删 getRenderName（无引用）、删无调用的 updateCfg(VideoView) 单参重载；版本表去掉 U129/U135 重复行。行为不变
+# U152  修 U151 两处漏：渲染判定挪到 cfg 覆盖之后（原来 "pr" 会把判定冲掉）+ 去掉 U149 旧判定防第二遍重插（幂等），EXO 真正回到 TextureView
+# U151  SurfaceView 只给 MPV：EXO（含自动首发）回 TextureView，修「EXO 也显示不全」
+# U150  底栏去掉「硬解/软解」汉字；自动模式内核按钮显示「自动·EXO / 自动·MPV」
+# U149  MPV 画面被裁：改走 SurfaceView 并下发真实像素尺寸，zoom 归零（EXO 不变）
+# U148  直播「播放解码」菜单：ijk 硬/软解下线（库已删，点了必黑屏），改 自动/EXO/MPV，高亮与实际内核对齐
+# U147  撤掉上一版擅自加的背板高度（顶部回 40dp、底栏回 12dp），只保留淡渐变；其余同 U146
+# U146  自动内核回归（阶段隔离版）：默认自动=先 EXO，嗅探/解析阶段绝不换核，拿到地址后起播失败才降 MPV 一次并记忆；顶/底栏（顶/底控制栏）背板改淡渐变并加高；弹幕无接口给一次提示
+# U145  撤掉自动内核，回到手动切换：列表 EXO / MPV 两个，默认 EXO，解析失败不再偷偷换引擎
+# U144  自动内核纠偏：嗅探/解析失败不白切内核（不再 40 秒空转、不再误记 tkAuto），嗅探看门 20s→15s
 # U143  自动内核：界面只剩「自动」，默认 EXO（起播快），失败自动换 MPV 并记住这条源（P2P/荐片不受影响）
 # U142  内核合一：内置只留 MPV，IJK 连库带类型整体下线（-26MB），EXO 转隐形兜底；列表/循环/老配置全部归一（P2P 与荐片不走内核，未受影响）
 # U141  MPV 稳定性：起播失败两次自救（退软解 → 重建降 vo=gpu → 才报错）；实例释放后留 10s 复用，切集/切内核不重建 gpu 上下文
@@ -114,9 +202,9 @@ import xml.etree.ElementTree as ET
 
 SRC = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else '.')
 DEF_URL = sys.argv[2] if len(sys.argv) > 2 else ''
-APP_NAME = (sys.argv[3] if len(sys.argv) > 3 else '').strip() or 'NZ'
+APP_NAME = sys.argv[3] if len(sys.argv) > 3 else ''
+VER = 'VER-20260912-U233'   # 每改一次脚本必须同步这里（云端日志/排障只认它）
 
-VER = 'VER-20261203-U143'   # 每改一次脚本必须同步这里（云端日志/排障只认它）
 
 # ============ 固定改动清单（U117 起：不再有开关，全部写死）============
 # 下面这些改动每次都无条件执行，生成结果与 U116 全开时完全一致：
@@ -3657,11 +3745,11 @@ TK_MP4_ENGINE = '    // --------------------------------------------------------
 TK_HLS_ENGINE = '        int total = segs.size();\n        int doneCount = 0;\n        final byte[] fKey = key;\n        final String fIv = ivHex;\n        final Object lk = new Object();\n        final java.util.HashMap<Integer, byte[]> ahead = new java.util.HashMap<Integer, byte[]>();\n        final int[] state = new int[]{0, 0};\n        int workers = Math.min(4, Math.max(1, total));\n        final int window = 12;\n        final java.util.List<String> segList = segs;\n        final java.util.concurrent.atomic.AtomicInteger cursor = new java.util.concurrent.atomic.AtomicInteger(0);\n        for (int w = 0; w < workers; w++) {\n            Thread t = new Thread(new Runnable() {\n                @Override\n                public void run() {\n                    while (true) {\n                        int idx = cursor.getAndIncrement();\n                        if (idx >= segList.size()) return;\n                        synchronized (lk) {\n                            while (idx - state[0] >= window && state[1] == 0) {\n                                try {\n                                    lk.wait(300);\n                                } catch (InterruptedException ie) {\n                                    return;\n                                }\n                            }\n                        }\n                        if (state[1] != 0) return;\n                        byte[] data = getBytesRetry(segList.get(idx), 3);\n                        if (data != null && fKey != null) {\n                            try {\n                                data = decrypt(data, fKey, iv(fIv, idx));\n                            } catch (Throwable e) {\n                                data = null;\n                            }\n                        }\n                        if (data == null) {\n                            synchronized (lk) {\n                                state[1] = 1;\n                                lk.notifyAll();\n                            }\n                            return;\n                        }\n                        synchronized (lk) {\n                            ahead.put(Integer.valueOf(idx), data);\n                            lk.notifyAll();\n                        }\n                    }\n                }\n            }, "tk-seg-" + w);\n            t.setDaemon(true);\n            t.start();\n        }\n        try {\n            for (int i = 0; i < total; i++) {\n                byte[] data = null;\n                synchronized (lk) {\n                    while (!ahead.containsKey(Integer.valueOf(i)) && state[1] == 0) {\n                        try {\n                            lk.wait(500);\n                        } catch (InterruptedException ie) {\n                            break;\n                        }\n                    }\n                    data = ahead.remove(Integer.valueOf(i));\n                    state[0] = i + 1;\n                    lk.notifyAll();\n                }\n                if (data == null) {\n                    throw new RuntimeException("分片 " + (i + 1) + "/" + total + " 没下到（源可能限流或地址过期）");\n                }\n                if (data.length > 0) bos.write(data);\n                doneCount++;\n                if (doneCount % 5 == 0 || doneCount == total) progress(ctx, name, doneCount, total);\n            }\n        } finally {\n            try {\n                bos.flush();\n                bos.close();\n            } catch (Throwable ignored) {\n            }\n        }\n'
 
 def apply_ext_player():
-    """外播扩展：
-    1) 新增 thirdparty/MpvPlayer（is.xyz.mpv）—— 解码容错强；
-    2) 新增第 16 项「用其他应用打开」，交给系统选择框，任何能播的应用都能接；
-    3) 挂进 PlayerHelper 的名单/存在检测/分发，播放页长按「播放器」即可选到。
-    只加分支，不改原有 7 个播放器（IJK/Exo/MX/Reex/Kodi/附近TVBox/VLC）。"""
+    """【U173 已撤销，本函数不再执行】外播扩展：新增 mpv(15) + 「其他应用」(16)。
+    撤销原因：外接播放器（is.xyz.mpv / 系统选择框）实际打不开视频，外播菜单回到上游的
+    IJK/EXO/MX/Reex/Kodi/TVBox/VLC 七项。MpvPlayer.java 也不再写入。
+    内播内核（EXO / MPV / 自动）与这里无关，不受影响。
+    """
     L = chr(10)
     dst = jp('app/src/main/java/com/github/tvbox/osc/player/thirdparty/MpvPlayer.java')
     write_text(dst, TK_MPV_PLAYER)
@@ -4079,7 +4167,8 @@ def apply_top_transparent():
 
 
 def apply_danmu_alpha():
-    """弹幕透明度下限从 10% 放宽到 0%（彻底看不见，但仍算开启）"""
+    """【U173 已撤销，本函数不再执行】弹幕透明度下限 10% → 0%。
+    撤销原因：按你要求回上游默认 —— 下限仍是 10%，滑块拖到底也不会变全透明。"""
     h = jp('app/src/main/java/com/github/tvbox/osc/util/DanmuHelper.java')
     if not os.path.isfile(h):
         fail('找不到 DanmuHelper.java')
@@ -4535,8 +4624,8 @@ def apply_scrim_bg():
                 '</shape>')
     # 270=从上往下：顶沿起，往下早点全透（顶部通透、不压片名）；
     # 90=从下往上：底沿起，深色段拉长到一半才变淡（压住下方字幕，按钮/字幕区分开）。
-    top_stops = [(0.0, '#8C000000'), (0.4, '#00000000')]
-    bottom_stops = [(0.0, '#B4000000'), (0.5, '#4D000000'), (1.0, '#00000000')]
+    top_stops = [(0.0, '#66000000'), (0.55, '#00000000')]
+    bottom_stops = [(0.0, '#73000000'), (0.5, '#33000000'), (1.0, '#00000000')]
     write_text(os.path.join(dr, 'tk_scrim_top.xml'), gshape(270, top_stops))
     write_text(os.path.join(dr, 'tk_scrim_bottom.xml'), gshape(90, bottom_stops))
     top_bg, bot_bg = '@drawable/tk_scrim_top', '@drawable/tk_scrim_bottom'
@@ -4564,7 +4653,7 @@ def apply_scrim_bg():
     t = t[:k] + nt + t[e:]
 
     write_text(lay, t)
-    log('顶部/底部底板：两段线性渐变（屏幕边 #B4000000 → 全透），顶部延伸 40dp')
+    log('顶部/底部底板：淡渐变（顶 #66000000/底 #73000000 → 全透），高度按原布局不改')
 def apply_top_bar_visibility():
     """顶部背板残留修复。
 
@@ -4882,14 +4971,16 @@ def self_check():
         for kw in ('MEMO_MAX', 'Hawk.delete'):
             if kw not in t3:
                 fails.append('TkUrlMemo 缺 %s（记录只增不删，Hawk 会膨胀）' % kw)
-    msf = read_text(jp('app/src/main/res/layout/fragment_model.xml'))
-    for rid in ('llDownloadDir', 'tvDownloadDir'):
-        if ('@+id/%s"' % rid) not in msf:
-            fails.append('设置页缺下载位置条目 %s' % rid)
-    mfj = read_text(jp('app/src/main/java/com/github/tvbox/osc/ui/fragment/ModelSettingFragment.java'))
-    for kw in ('R.id.llDownloadDir', 'HawkConfig.DOWNLOAD_DIR', 'TkDownloader.refreshBucket()'):
-        if kw not in mfj:
-            fails.append('设置页 Fragment 缺下载位置绑定：%s' % kw)
+    # U198：设置页已整体还原官方原版（先保能进），这几项「下载位置」条目不再要求
+    if not TK_SETTINGS_REVERTED:
+        msf = read_text(jp('app/src/main/res/layout/fragment_model.xml'))
+        for rid in ('llDownloadDir', 'tvDownloadDir'):
+            if ('@+id/%s"' % rid) not in msf:
+                fails.append('设置页缺下载位置条目 %s' % rid)
+        mfj = read_text(jp('app/src/main/java/com/github/tvbox/osc/ui/fragment/ModelSettingFragment.java'))
+        for kw in ('R.id.llDownloadDir', 'HawkConfig.DOWNLOAD_DIR', 'TkDownloader.refreshBucket()'):
+            if kw not in mfj:
+                fails.append('设置页 Fragment 缺下载位置绑定：%s' % kw)
     if 'android.permission.REQUEST_INSTALL_PACKAGES' not in man:
         fails.append('manifest 缺 REQUEST_INSTALL_PACKAGES（无法安装更新包）')
     up = jp('app/src/main/java/com/github/tvbox/osc/util/TkUpdater.java')
@@ -4908,8 +4999,8 @@ def self_check():
         fails.append('AboutDialog 缺 tkBindUpdate（更新点击没绑定）')
     if 'tkFastStartIjk' not in read_text(jp('app/src/main/java/com/github/tvbox/osc/player/IjkMediaPlayer.java')):
         fails.append('IJK 缺起播探测收紧（tkFastStartIjk）')
-    if 'SWITCH_LINE_PLAY_TIMEOUT_MS = 15 * 1000L' not in read_text(jp('app/src/main/java/com/github/tvbox/osc/ui/fragment/PlayFragment.java')):
-        fails.append('起播兜底仍是 22s（未改 15s）')
+    if 'SWITCH_LINE_PLAY_TIMEOUT_MS = 22 * 1000L' not in read_text(jp('app/src/main/java/com/github/tvbox/osc/ui/fragment/PlayFragment.java')):
+        fails.append('起播兜底没回到上游 22s')
     if fails:
         print('  !! 产物体检不通过 %d 项：' % len(fails))
         for f in fails[:20]:
@@ -5034,6 +5125,14 @@ public class TkCrash implements Thread.UncaughtExceptionHandler {
             fos = new FileOutputStream(new File(ctx.getFilesDir(), FN), false);
             fos.write(s.getBytes("UTF-8"));
             fos.flush();
+            // tkU197：同一份崩溃栈再写一份到手机根目录，用户用文件管理器就能取出来
+            try {
+                FileOutputStream sf = new FileOutputStream(new File("/sdcard/NZ_crash.txt"), false);
+                sf.write(s.getBytes("UTF-8"));
+                sf.flush();
+                sf.close();
+            } catch (Throwable ignored) {
+            }
         } catch (Throwable ignored) {
         } finally {
             if (fos != null) {
@@ -5632,7 +5731,7 @@ public class MpvKernelPlayer extends AbstractPlayer implements MPVLib.EventObser
             opt("keep-open", "no");
             opt("input-default-bindings", "no");
             opt("osc", "no");
-            opt("keepaspect", "yes");  // 画面比例由 mpv 自己排版（letterbox/拉伸/裁剪），视图不再缩放
+            opt("keepaspect", "no");   // U161：比例统一交给 View（和 EXO 同一套 MeasureHelper），mpv 只负责铺满 surface
             opt("user-agent", "okhttp/3.15");
             if (mLive) {
                 opt("cache", "no");
@@ -6082,18 +6181,11 @@ public class MpvKernelPlayer extends AbstractPlayer implements MPVLib.EventObser
         try {
             boolean keepAspect = true;
             String aspect = "no";
-            double panscan = 0;
-            switch (mScaleType) {
-                case 1: aspect = "16:9"; break;
-                case 2: aspect = "4:3"; break;
-                case 3: keepAspect = false; break;   // 填充：拉伸铺满
-                case 5: panscan = 1; break;          // 裁剪：铺满并居中裁边
-                case 4: break;                       // 原始：按 1:1 像素
-                default: break;                      // 默认：等比 + 黑边
-            }
-            MPVLib.setPropertyString("video-aspect-override", aspect);
-            MPVLib.setPropertyBoolean("keepaspect", keepAspect);
-            MPVLib.setPropertyDouble("panscan", panscan);
+            // U161：比例 / 裁剪 / 填充全部交给 View 层，和 EXO 是同一套 MeasureHelper，
+            // mpv 这边只铺满 surface，不再二次排版 —— 否则等比+黑边会跟 EXO 差一截、画面偏上
+            MPVLib.setPropertyString("video-aspect-override", "no");
+            MPVLib.setPropertyBoolean("keepaspect", false);
+            MPVLib.setPropertyDouble("panscan", 0.0);
             MPVLib.setPropertyString("video-unscaled", mScaleType == 4 ? "yes" : "no");
             MPVLib.setPropertyDouble("video-align-x", Double.valueOf(0));
             MPVLib.setPropertyDouble("video-align-y", Double.valueOf(0));
@@ -6648,7 +6740,7 @@ def apply_live_mpv():
 
     ac = jp('app/src/main/java/com/github/tvbox/osc/api/ApiConfig.java')
     t = read_text(ac)
-    if 'playerDecoderItems.add("mpv")' in t:
+    if 'playerDecoderItems.add("mpv")' in t or '"自动", "EXO", "MPV"' in t:
         log('   = live decoder list already has mpv, skip')
     else:
         a = '        ArrayList<String> playerDecoderItems = new ArrayList<>(Arrays.asList("ijk硬解", "ijk软解", "exo"));'
@@ -7737,8 +7829,8 @@ def apply_auto_kernel():
     L = chr(10)
     ph = jp('app/src/main/java/com/github/tvbox/osc/util/PlayerHelper.java')
     t = read_text(ph)
-    if 'playersInfo.put(4, "自动")' in t:
-        log('   = 自动内核已存在，跳过')
+    if ('playersInfo.put(4, "自动")' in t or 'tk：自动模式已撤' in t or 'MPV 回到手动可选' in t):
+        log('   = 自动内核已做过（或已撤回手动），跳过')
         return
 
     # ① 名单里加「自动」
@@ -7908,20 +8000,1588 @@ def apply_auto_kernel():
     log('   + 自动内核：列表只留「自动」，默认 EXO，起播失败自动换 MPV 并记住这条源')
 
 
+def apply_auto_kernel_fix():
+    """自动内核纠偏（U144）：嗅探/解析阶段的失败不算「内核播不动」。
+
+    问题现场：走网页嗅探的线路，20 秒抓不到地址 → 抛「嗅探错误」→ 却被自动内核当成播放失败，
+    白切一次 MPV 再从头嗅探一遍，等于把等待翻倍（40 秒），还把这条源错误地记成 tkAuto=mpv
+    （下次进这源直接 MPV，可它压根没拿到地址，跟内核无关）。
+
+    改法：换引擎只在「已经有播放器、画面出不来」时发生；嗅探/解析失败直接交给换线路/换解析器。
+    顺带把嗅探看门从 20 秒收到 15 秒，少等 5 秒。
+    """
+    L = chr(10)
+    pf = jp('app/src/main/java/com/github/tvbox/osc/ui/fragment/PlayFragment.java')
+    t = read_text(pf)
+    if 'tkAutoEngineSwitch(String err)' in t:
+        log('   = 自动内核纠偏已存在，跳过')
+        return
+
+    # ① 方法签名带上失败原因，嗅探/解析阶段直接不换引擎
+    a = '    private boolean tkAutoEngineSwitch() {'
+    if t.count(a) != 1:
+        fail('自动内核纠偏锚点丢失：方法', 'apply_auto_kernel_fix')
+    t = t.replace(a, ('    private boolean tkAutoEngineSwitch(String err) {' + L
+                      + '        // tk：嗅探/解析还没拿到地址，换内核毫无意义，只会把等待翻倍' + L
+                      + '        if (err != null && (err.indexOf("嗅探") >= 0 || err.indexOf("解析") >= 0)) return false;'), 1)
+
+    # ② 出错路径：把原因传进去
+    a = ('        if (err != null && err.indexOf("解析") >= 0 && webPlayUrl == null && tkNextParse()) return;' + L
+         + '        if (tkAutoEngineSwitch()) return;   // tk：自动模式先换引擎（EXO→MPV）')
+    if t.count(a) != 1:
+        fail('自动内核纠偏锚点丢失：出错回调', 'apply_auto_kernel_fix')
+    t = t.replace(a, ('        if (err != null && err.indexOf("解析") >= 0 && webPlayUrl == null && tkNextParse()) return;' + L
+                      + '        if (tkAutoEngineSwitch(err)) return;   // tk：自动模式先换引擎（EXO→MPV），嗅探/解析错误不换'), 1)
+
+    # ③ 起播超时路径：这已经是播放器层了，照常换
+    a = ('        if (tkAutoEngineSwitch()) return;   // tk：自动模式先换引擎（EXO→MPV）' + L
+         + '        if (!autoRetry()) {' + L
+         + '            stopMusicSessionForFailedPlayback();' + L
+         + '            setTip("播放超时", false, true);')
+    if t.count(a) != 1:
+        fail('自动内核纠偏锚点丢失：超时回调', 'apply_auto_kernel_fix')
+    t = t.replace(a, ('        if (tkAutoEngineSwitch(null)) return;   // tk：播放器已经起来了但没出图，才换引擎' + L
+                      + '        if (!autoRetry()) {' + L
+                      + '            stopMusicSessionForFailedPlayback();' + L
+                      + '            setTip("播放超时", false, true);'), 1)
+
+    # ④ 嗅探看门 20s → 15s
+    a = 'mHandler.sendEmptyMessageDelayed(MSG_PARSE_TIMEOUT, 20 * 1000);'
+    if t.count(a) < 1:
+        fail('自动内核纠偏锚点丢失：嗅探看门', 'apply_auto_kernel_fix')
+    n = t.count(a)
+    t = t.replace(a, 'mHandler.sendEmptyMessageDelayed(MSG_PARSE_TIMEOUT, 15 * 1000);   // tk：少等 5 秒')
+
+    write_text(pf, t)
+    log('   + 自动内核纠偏：嗅探/解析失败不再白切内核（%d 处看门收到 15 秒）' % n)
+
+
+def apply_manual_kernel():
+    """撤掉自动内核，回到手动切换（U145）：列表里就是 EXO 和 MPV 两个，自己点。
+
+    原因：自动那套（EXO 失败→MPV）在真实片源上反而把简单事情搞复杂 ——
+    嗅探/解析失败也被卷进来，等两轮、记错源，用户看到的就是「一直解析、播不了」。
+    改回手动后：默认 EXO，想用 MPV 自己在底栏切，切完记住这条源（原来的 pl 机制），
+    任何解析失败都不会再偷偷换引擎。
+    """
+    L = chr(10)
+    ph = jp('app/src/main/java/com/github/tvbox/osc/util/PlayerHelper.java')
+    t = read_text(ph)
+    if 'tk：自动 = 先 EXO，这条源退过一次 MPV 就直接 MPV' in t:   # U146 终态
+        log('   = 内核已是自动（U146 终态），跳过手动化')
+        return
+    if 'tk：自动模式已撤' in t:
+        log('   = 已回到手动切换，跳过')
+        return
+
+    # ① 名单：4 取消，3 恢复可选
+    a = '            playersInfo.put(4, "自动");'
+    if t.count(a) != 1:
+        fail('手动内核锚点丢失：名单 4', 'apply_manual_kernel')
+    t = t.replace(a, '', 1)
+
+    a = '            playersExist.put(3, false);   // tk：MPV 退成自动模式的兜底，不再单列'
+    if t.count(a) != 1:
+        fail('手动内核锚点丢失：exist 3', 'apply_manual_kernel')
+    t = t.replace(a, '            playersExist.put(3, MpvKernelPlayer.isSupported(com.github.tvbox.osc.base.App.getInstance()));   // tk：MPV 回到手动可选', 1)
+
+    a = '            playersExist.put(2, false);   // tk：EXO 转隐形兜底，列表不再出现，失败时才落过去'
+    if t.count(a) != 1:
+        fail('手动内核锚点丢失：exist 2', 'apply_manual_kernel')
+    t = t.replace(a, '            playersExist.put(2, true);    // tk：EXO 回到手动可选（默认）', 1)
+
+    a = '            playersExist.put(4, true);    // tk：自动（EXO 优先，失败换 MPV）'
+    if t.count(a) != 1:
+        fail('手动内核锚点丢失：exist 4', 'apply_manual_kernel')
+    t = t.replace(a, '            playersExist.put(4, false);   // tk：自动模式已撤', 1)
+
+    # ② 万一还有 pl=4 的残留配置，直接落 EXO
+    a = ('        if (playerType == 4) {   // tk：自动 = 默认 EXO，这条源上次退过 MPV 就直接 MPV' + L
+         + '            boolean tkToMpv = playerCfg != null && "mpv".equals(playerCfg.optString("tkAuto", ""));' + L
+         + '            playerType = tkToMpv ? 3 : 2;' + L
+         + '        }')
+    if t.count(a) != 1:
+        fail('手动内核锚点丢失：wrapper 4', 'apply_manual_kernel')
+    t = t.replace(a, '        if (playerType == 4) playerType = 2;   // tk：自动模式已撤，回到手动（EXO）', 1)
+
+    # ③ 默认值归 EXO
+    a = ('        int playType = Hawk.get(HawkConfig.PLAY_TYPE, 4);' + L
+         + '        if (playType == 1 || playType == 3) playType = 4;   // tk：老默认值归到自动')
+    if t.count(a) != 1:
+        fail('手动内核锚点丢失：updateCfg 默认', 'apply_manual_kernel')
+    t = t.replace(a, ('        int playType = Hawk.get(HawkConfig.PLAY_TYPE, 2);' + L
+                      + '        if (playType == 1 || playType == 4) playType = 2;   // tk：老默认值/自动残留都归 EXO'), 1)
+
+    a = '        } else if (playType == 4) {'
+    if t.count(a) != 1:
+        fail('手动内核锚点丢失：updateCfg 分支', 'apply_manual_kernel')
+    t = t.replace(a, '        } else if (playType == 4) {   // tk：自动残留走 EXO', 1)
+    write_text(ph, t)
+
+    # ④ 点播页：1/4 归到 EXO(2)；3 保持 MPV，不再自动
+    pf = jp('app/src/main/java/com/github/tvbox/osc/ui/fragment/PlayFragment.java')
+    t = read_text(pf)
+    a = '(int)Hawk.get(HawkConfig.PLAY_TYPE, 4)'
+    if t.count(a) != 1:
+        fail('手动内核锚点丢失：点播默认', 'apply_manual_kernel')
+    t = t.replace(a, '(int)Hawk.get(HawkConfig.PLAY_TYPE, 2)', 1)
+
+    a = ('            if (mVodPlayerCfg.optInt("pl", 4) == 1) {' + L
+         + '                mVodPlayerCfg.put("pl", 4);   // tk：老配置 IJK 已并入自动' + L
+         + '            }' + L
+         + '            if (mVodPlayerCfg.optInt("pl", 4) == 3) {' + L
+         + '                mVodPlayerCfg.put("pl", 4);   // tk：老配置的 MPV 单内核 → 自动' + L
+         + '            }')
+    if t.count(a) != 1:
+        fail('手动内核锚点丢失：点播归一', 'apply_manual_kernel')
+    t = t.replace(a, ('            if (mVodPlayerCfg.optInt("pl", 2) == 1) {' + L
+                      + '                mVodPlayerCfg.put("pl", 2);   // tk：老配置 IJK 已删除，回落 EXO' + L
+                      + '            }' + L
+                      + '            if (mVodPlayerCfg.optInt("pl", 2) == 4) {' + L
+                      + '                mVodPlayerCfg.put("pl", 2);   // tk：自动模式已撤，回落 EXO' + L
+                      + '            }'), 1)
+
+    # ⑤ 拆掉两处自动换引擎的调用（方法体留着也不再触发，R8 会当死代码清掉）
+    a = '        if (tkAutoEngineSwitch(err)) return;   // tk：自动模式先换引擎（EXO→MPV），嗅探/解析错误不换'
+    if t.count(a) != 1:
+        fail('手动内核锚点丢失：出错回调', 'apply_manual_kernel')
+    t = t.replace(a, '        // tk：自动换内核已撤，失败一律走换解析器/换线路', 1)
+
+    a = '        if (tkAutoEngineSwitch(null)) return;   // tk：播放器已经起来了但没出图，才换引擎'
+    if t.count(a) != 1:
+        fail('手动内核锚点丢失：超时回调', 'apply_manual_kernel')
+    t = t.replace(a, '        // tk：自动换内核已撤', 1)
+    write_text(pf, t)
+
+    # ⑥ 直播：四档直接落 EXO/MPV 两档，换核在两者间循环
+    lm = jp('app/src/main/java/com/github/tvbox/osc/bean/LivePlayerManager.java')
+    t = read_text(lm)
+    a = '                    playerConfig.put("pl", 4);   // tk：自动（EXO 优先，失败换 MPV）'
+    if t.count(a) != 2:
+        fail('手动内核锚点丢失：直播档位', 'apply_manual_kernel')
+    t = t.replace(a, '                    playerConfig.put("pl", 2);   // tk：硬/软解走 EXO')
+
+    a = '                    playerConfig.put("pl", 4);   // tk：自动'
+    if t.count(a) != 1:
+        fail('手动内核锚点丢失：直播软解档', 'apply_manual_kernel')
+    t = t.replace(a, '                    playerConfig.put("pl", 2);   // tk：EXO', 1)
+
+    a = 'Hawk.get(HawkConfig.LIVE_PLAY_TYPE, Hawk.get(HawkConfig.PLAY_TYPE, 4))'
+    if t.count(a) != 1:
+        fail('手动内核锚点丢失：直播默认', 'apply_manual_kernel')
+    t = t.replace(a, 'Hawk.get(HawkConfig.LIVE_PLAY_TYPE, Hawk.get(HawkConfig.PLAY_TYPE, 2))', 1)
+
+    a = '        if (tvboxMpvOk()) return 4;'
+    if t.count(a) != 1:
+        fail('手动内核锚点丢失：直播换核', 'apply_manual_kernel')
+    t = t.replace(a, '        if (tvboxMpvOk()) return (playerType == 3) ? 2 : 3;   // tk：直播在 EXO/MPV 间手动切', 1)
+    write_text(lm, t)
+
+    log('   + 内核回到手动：列表 EXO / MPV 两个，默认 EXO，不再自动换引擎')
+
+
+def apply_auto_restore():
+    """U146：自动内核回来，但按「阶段」隔离——嗅探/解析阶段绝不换引擎，
+    只有真正拿到播放地址(tkUrlReady)、且 EXO 起播失败/不出图时，才降级 MPV 一次，成功后记忆。"""
+    L = '\n'
+    ph = jp('app/src/main/java/com/github/tvbox/osc/util/PlayerHelper.java')
+    t = read_text(ph)
+
+    if 'tk：自动 = 先 EXO，这条源退过一次 MPV 就直接 MPV' in t:
+        log('   = 自动内核已就位（幂等跳过）')
+        return
+
+    # ① 名单里加回「自动」
+    a = '            playersInfo.put(3, "MPV内核");'
+    if t.count(a) != 1:
+        fail('自动内核锚点丢失：名单 3', 'apply_auto_restore')
+    t = t.replace(a, a + L + '            playersInfo.put(4, "自动");   // tk：自动（EXO 优先，播不动换 MPV）', 1)
+
+    # ② 可选状态：自动=true，EXO 仍可选（手动能强制 EXO）
+    a = '            playersExist.put(4, false);   // tk：自动模式已撤'
+    if t.count(a) != 1:
+        fail('自动内核锚点丢失：exist 4', 'apply_auto_restore')
+    t = t.replace(a, '            playersExist.put(4, true);   // tk：自动（EXO 优先，播不动换 MPV）', 1)
+
+    a = '            playersExist.put(2, true);    // tk：EXO 回到手动可选（默认）'
+    if t.count(a) != 1:
+        fail('自动内核锚点丢失：exist 2', 'apply_auto_restore')
+    t = t.replace(a, '            playersExist.put(2, true);    // tk：手动可强制 EXO', 1)
+
+    # ③ 4 → 先 EXO，同一条源退过 MPV 就直接 MPV
+    a = '        if (playerType == 4) playerType = 2;   // tk：自动模式已撤，回到手动（EXO）'
+    if t.count(a) != 1:
+        fail('自动内核锚点丢失：wrapper 4', 'apply_auto_restore')
+    t = t.replace(a, ('        if (playerType == 4) {   // tk：自动 = 先 EXO，这条源退过一次 MPV 就直接 MPV' + L
+                      + '            boolean tkToMpv = playerCfg != null && "mpv".equals(playerCfg.optString("tkAuto", ""));' + L
+                      + '            playerType = tkToMpv ? 3 : 2;' + L
+                      + '        }'), 1)
+
+    # ④ 默认值回到自动
+    a = '        int playType = Hawk.get(HawkConfig.PLAY_TYPE, 2);'
+    if t.count(a) != 1:
+        fail('自动内核锚点丢失：updateCfg 默认', 'apply_auto_restore')
+    t = t.replace(a, '        int playType = Hawk.get(HawkConfig.PLAY_TYPE, 4);', 1)
+
+    a = '        if (playType == 1 || playType == 4) playType = 2;   // tk：老默认值/自动残留都归 EXO'
+    if t.count(a) != 1:
+        fail('自动内核锚点丢失：updateCfg 分支', 'apply_auto_restore')
+    t = t.replace(a, '        if (playType == 1) playType = 4;   // tk：老配置 IJK 已删，归到自动（非 force 走 EXO）', 1)
+    write_text(ph, t)
+
+    # ⑤ 播放页
+    pf = jp('app/src/main/java/com/github/tvbox/osc/ui/fragment/PlayFragment.java')
+    t = read_text(pf)
+
+    a = '(int) Hawk.get(HawkConfig.PLAY_TYPE, 2)'
+    if a not in t:
+        a = '(int)Hawk.get(HawkConfig.PLAY_TYPE, 2)'
+    if t.count(a) != 1:
+        fail('自动内核锚点丢失：点播默认', 'apply_auto_restore')
+    t = t.replace(a, '(int) Hawk.get(HawkConfig.PLAY_TYPE, 4)', 1)
+
+    a = ('            if (mVodPlayerCfg.optInt("pl", 2) == 1) {' + L
+         + '                mVodPlayerCfg.put("pl", 2);   // tk：老配置 IJK 已删除，回落 EXO' + L
+         + '            }' + L
+         + '            if (mVodPlayerCfg.optInt("pl", 2) == 4) {' + L
+         + '                mVodPlayerCfg.put("pl", 2);   // tk：自动模式已撤，回落 EXO' + L
+         + '            }')
+    if t.count(a) != 1:
+        fail('自动内核锚点丢失：点播归一', 'apply_auto_restore')
+    t = t.replace(a, ('            if (mVodPlayerCfg.optInt("pl", 4) == 1) {' + L
+                      + '                mVodPlayerCfg.put("pl", 4);   // tk：老配置 IJK 已删除，归到自动' + L
+                      + '            }'), 1)
+
+    # ⑥ 阶段闸门字段
+    a = '    private long tkResumePos = 0L;   // tk：切内核前的位置'
+    if t.count(a) != 1:
+        fail('自动内核锚点丢失：位置字段', 'apply_auto_restore')
+    t = t.replace(a, a + L
+                  + '    private boolean tkUrlReady = false;   // tk：真正拿到播放地址后才允许自动降级内核' + L
+                  + '    private boolean tkDanmuTip = false;   // tk：无弹幕接口只提示一次', 1)
+
+    # ⑦ 拿到地址 → 开闸
+    a = '        LOG.i("echo-goPlayUrl:" + url);'
+    if t.count(a) != 1:
+        fail('自动内核锚点丢失：goPlayUrl', 'apply_auto_restore')
+    t = t.replace(a, a + L + '        tkUrlReady = true;   // tk：地址到手，允许自动降级内核', 1)
+
+    # ⑧ 重新起播 → 关闸
+    a = '            public void replay(boolean replay) {' + L + '                autoRetryCount = 0;' + L + '                hasAutoSwitchedPlayer = false;' + L + '                triedLineFlags.clear();'
+    if t.count(a) != 1:
+        fail('自动内核锚点丢失：replay', 'apply_auto_restore')
+    t = t.replace(a, a + L + '                tkUrlReady = false;   // tk：换线/重试从嗅探重新开始', 1)
+
+    # ⑨ 闸门进方法体
+    a = '        if (err != null && (err.indexOf("嗅探") >= 0 || err.indexOf("解析") >= 0)) return false;'
+    if t.count(a) != 1:
+        fail('自动内核锚点丢失：嗅探闸门', 'apply_auto_restore')
+    t = t.replace(a, a + L + '        if (!tkUrlReady) return false;   // tk：还没拿到地址，不换内核', 1)
+
+    # ⑩ 两处调用挂回去
+    a = '        // tk：自动换内核已撤，失败一律走换解析器/换线路'
+    if t.count(a) != 1:
+        fail('自动内核锚点丢失：出错回调', 'apply_auto_restore')
+    t = t.replace(a, '        if (tkAutoEngineSwitch(err)) return;   // tk：EXO 拿到地址后仍播不了 → 降级 MPV（只一次）', 1)
+
+    a = '        // tk：自动换内核已撤'
+    if t.count(a) != 1:
+        fail('自动内核锚点丢失：超时回调', 'apply_auto_restore')
+    t = t.replace(a, '        if (tkAutoEngineSwitch(null)) return;   // tk：没出图 → 降级 MPV（只一次）', 1)
+
+    # ⑪ 弹幕：源里没有弹幕接口时给一次提示（不要静默无弹幕）
+    a = '    private void checkDanmu(String danmu, DanmuLoadController.LoadCallback callback) {' + L + '        if (danmuLoadController != null) {'
+    if t.count(a) != 1:
+        fail('自动内核锚点丢失：checkDanmu', 'apply_auto_restore')
+    t = t.replace(a, ('    private void checkDanmu(String danmu, DanmuLoadController.LoadCallback callback) {' + L
+                      + '        if (com.github.tvbox.osc.util.DanmuHelper.isOpen() && TextUtils.isEmpty(danmu) && !tkDanmuTip) {' + L
+                      + '            tkDanmuTip = true;' + L
+                      + '            if (mContext != null) Toast.makeText(mContext, "这条线路没有弹幕接口（弹幕源在订阅里配）", Toast.LENGTH_SHORT).show();' + L
+                      + '        }' + L
+                      + '        if (danmuLoadController != null) {'), 1)
+    write_text(pf, t)
+
+    # ⑫ 直播回到自动
+    lm = jp('app/src/main/java/com/github/tvbox/osc/bean/LivePlayerManager.java')
+    t = read_text(lm)
+    a = '                    playerConfig.put("pl", 2);   // tk：硬/软解走 EXO'
+    if t.count(a) != 2:
+        fail('自动内核锚点丢失：直播档位', 'apply_auto_restore')
+    t = t.replace(a, '                    playerConfig.put("pl", 4);   // tk：自动（EXO 优先，失败换 MPV）')
+
+    a = '                    playerConfig.put("pl", 2);   // tk：EXO'
+    if t.count(a) != 1:
+        fail('自动内核锚点丢失：直播软解档', 'apply_auto_restore')
+    t = t.replace(a, '                    playerConfig.put("pl", 4);   // tk：自动', 1)
+
+    a = 'Hawk.get(HawkConfig.LIVE_PLAY_TYPE, Hawk.get(HawkConfig.PLAY_TYPE, 2))'
+    if t.count(a) != 1:
+        fail('自动内核锚点丢失：直播默认', 'apply_auto_restore')
+    t = t.replace(a, 'Hawk.get(HawkConfig.LIVE_PLAY_TYPE, Hawk.get(HawkConfig.PLAY_TYPE, 4))', 1)
+
+    a = '        if (tvboxMpvOk()) return (playerType == 3) ? 2 : 3;   // tk：直播在 EXO/MPV 间手动切'
+    if t.count(a) != 1:
+        fail('自动内核锚点丢失：直播换核', 'apply_auto_restore')
+    t = t.replace(a, '        if (tvboxMpvOk()) return 4;   // tk：STB 换核回自动', 1)
+    write_text(lm, t)
+
+    log('   + 自动内核回归：默认自动，嗅探阶段不换核，拿到地址后失败才降 MPV 一次')
+
+
+def apply_live_decoder_menu():
+    """U148：直播「播放解码」菜单对齐真实内核——去掉 ijk 硬解/软解（库已删，点了必黑屏），
+    改成 自动 / EXO / MPV 三项，并把菜单高亮和实际内核对上（U146 后自检查出全部错位）。"""
+    L = chr(10)
+    ac = jp('app/src/main/java/com/github/tvbox/osc/api/ApiConfig.java')
+    t = read_text(ac)
+    if ('"自动", "EXO"' in t) or ('"自动", "exo"' in t):
+        log('   = 直播解码菜单已是 自动/EXO/MPV（幂等跳过）')
+    else:
+        a = 'new ArrayList<>(Arrays.asList("ijk硬解", "ijk软解", "exo"))'
+        if t.count(a) != 1:
+            fail('直播解码锚点丢失：菜单项', 'apply_live_decoder_menu')
+        t = t.replace(a, 'new ArrayList<>(Arrays.asList("自动", "EXO", "MPV"))', 1)
+        # 直播默认跟点播一致，落到自动
+        a = 'Hawk.get(HawkConfig.PLAY_TYPE, 2)'
+        if t.count(a) != 2:
+            fail('直播解码锚点丢失：默认内核', 'apply_live_decoder_menu')
+        t = t.replace(a, 'Hawk.get(HawkConfig.PLAY_TYPE, 4)')
+        write_text(ac, t)
+        log('   + 直播解码菜单：ijk 硬/软解下线，改成 自动 / EXO / MPV')
+
+    lm = jp('app/src/main/java/com/github/tvbox/osc/bean/LivePlayerManager.java')
+    t = read_text(lm)
+
+    # ① 菜单项 → 内核：0 自动、1 EXO、2 MPV
+    s = t.find('public void changeLivePlayerType')
+    e = t.find('public boolean switchLivePlayer', s)
+    if s < 0 or e <= s:
+        fail('直播解码锚点丢失：changeLivePlayerType', 'apply_live_decoder_menu')
+    new = ('public void changeLivePlayerType(VideoView videoView, int playerType) {' + L
+           + '        JSONObject playerConfig = currentPlayerConfig;' + L
+           + '        try {' + L
+           + '            switch (playerType) {' + L
+           + '                case 0:' + L
+           + '                    playerConfig.put("pl", 4);   // tk：自动（EXO 优先，播不动换 MPV）' + L
+           + '                    playerConfig.put("ijk", "硬解码");' + L
+           + '                    break;' + L
+           + '                case 1:' + L
+           + '                    playerConfig.put("pl", 2);   // tk：EXO' + L
+           + '                    playerConfig.put("ijk", "硬解码");' + L
+           + '                    break;' + L
+           + '                case 2:' + L
+           + '                    playerConfig.put("pl", 3);   // tk：MPV' + L
+           + '                    playerConfig.put("ijk", "硬解码");' + L
+           + '                    break;' + L
+           + '            }' + L
+           + '        } catch (JSONException e) {' + L
+           + '            e.printStackTrace();' + L
+           + '        }' + L
+           + '        PlayerHelper.updateCfg(videoView, playerConfig);' + L
+           + L
+           + '        try {' + L
+           + '            defaultPlayerConfig.put("pl", playerConfig.getInt("pl"));' + L
+           + '            defaultPlayerConfig.put("ijk", playerConfig.getString("ijk"));' + L
+           + '            Hawk.put(HawkConfig.LIVE_PLAY_TYPE, playerConfig.getInt("pl"));' + L
+           + '            Hawk.put(HawkConfig.IJK_CODEC, playerConfig.getString("ijk"));' + L
+           + '        } catch (JSONException e) {' + L
+           + '            e.printStackTrace();' + L
+           + '        }' + L
+           + L
+           + '        currentPlayerConfig = playerConfig;' + L
+           + '    }' + L
+           + L
+           + '    ')
+    t = t[:s] + new + t[e:]
+
+    # ② 高亮反查：4→0(自动)、2→1(EXO)、3→2(MPV)，其余都归自动
+    s = t.find('public int getLivePlayerType()')
+    e = t.find('public int getLivePlayerScale()', s)
+    if s < 0 or e <= s:
+        fail('直播解码锚点丢失：getLivePlayerType', 'apply_live_decoder_menu')
+    new2 = ('public int getLivePlayerType() {' + L
+            + '        int playerTypeIndex = 0;   // tk：默认高亮「自动」' + L
+            + '        try {' + L
+            + '            int playerType = currentPlayerConfig.getInt("pl");' + L
+            + '            switch (playerType) {' + L
+            + '                case 4:' + L
+            + '                    playerTypeIndex = 0;' + L
+            + '                    break;' + L
+            + '                case 2:' + L
+            + '                case 1:' + L
+            + '                    playerTypeIndex = 1;   // tk：IJK 已删，归 EXO' + L
+            + '                    break;' + L
+            + '                case 3:' + L
+            + '                    playerTypeIndex = 2;' + L
+            + '                    break;' + L
+            + '            }' + L
+            + '        } catch (JSONException e) {' + L
+            + '            e.printStackTrace();' + L
+            + '        }' + L
+            + '        return playerTypeIndex;' + L
+            + '    }' + L
+            + L
+            + '    ')
+    t = t[:s] + new2 + t[e:]
+    write_text(lm, t)
+    log('   + 直播解码：菜单三项与实际内核对齐（4=自动 2=EXO 3=MPV），高亮不再错位')
+
+
+def apply_mpv_surface_fix():
+    """U149：MPV 画面被裁的根因是渲染表面——mpv 走默认 TextureView，buffer 尺寸跟着 View 走，
+    mpv 再按 buffer 排版就放大裁边。这里让 MPV（含自动）单独走 SurfaceView，并在 surfaceChanged
+    把真实像素尺寸下发给 mpv（android-surface-size），同时显式把 zoom 归零。"""
+    mp = jp('app/src/main/java/com/github/tvbox/osc/player/MpvKernelPlayer.java')
+    t = read_text(mp)
+    if 'tkSetSurfaceSize' in t:
+        log('   = MPV 表面尺寸下发已存在（幂等跳过）')
+    else:
+        a = ('    @Override' + chr(10) + '    public void setSurface(Surface surface) {')
+        if t.count(a) != 1:
+            fail('MPV 表面锚点丢失：setSurface', 'apply_mpv_surface_fix')
+        t = t.replace(a, ('    /** tk：把 SurfaceView 的真实像素尺寸告诉 mpv，否则它按错误尺寸排版会放大裁边 */' + chr(10)
+                          + '    public void tkSetSurfaceSize(int w, int h) {' + chr(10)
+                          + '        try {' + chr(10)
+                          + '            if (mInited && w > 0 && h > 0) MPVLib.setPropertyString("android-surface-size", w + "x" + h);' + chr(10)
+                          + '        } catch (Throwable ignored) {' + chr(10)
+                          + '        }' + chr(10)
+                          + '    }' + chr(10) + chr(10) + a), 1)
+
+        # 比例重设时把缩放归零，避免残留 zoom
+        a = '            MPVLib.setPropertyDouble("video-align-x", Double.valueOf(0));'
+        if t.count(a) != 1:
+            fail('MPV 表面锚点丢失：applyScale', 'apply_mpv_surface_fix')
+        t = t.replace(a, ('            MPVLib.setPropertyDouble("video-zoom", Double.valueOf(0));   // tk：不放大，宁可黑边也不裁' + chr(10)
+                          + a), 1)
+        write_text(mp, t)
+        log('   + MPV：新增表面尺寸下发 + zoom 归零')
+
+    sr = jp('app/src/main/java/com/github/tvbox/osc/player/render/SurfaceRenderView.java')
+    t = read_text(sr)
+    if 'tkSetSurfaceSize' in t:
+        log('   = SurfaceView 尺寸回调已存在（幂等跳过）')
+    else:
+        a = ('    public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {' + chr(10)
+             + '        if (mMediaPlayer != null) {' + chr(10)
+             + '            mMediaPlayer.setDisplay(holder);' + chr(10)
+             + '        }' + chr(10)
+             + '    }')
+        if t.count(a) != 1:
+            fail('MPV 表面锚点丢失：surfaceChanged', 'apply_mpv_surface_fix')
+        t = t.replace(a, ('    public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {' + chr(10)
+                          + '        if (mMediaPlayer != null) {' + chr(10)
+                          + '            mMediaPlayer.setDisplay(holder);' + chr(10)
+                          + '            if (mMediaPlayer instanceof com.github.tvbox.osc.player.MpvKernelPlayer) {' + chr(10)
+                          + '                ((com.github.tvbox.osc.player.MpvKernelPlayer) mMediaPlayer).tkSetSurfaceSize(width, height);   // tk：真实像素尺寸' + chr(10)
+                          + '            }' + chr(10)
+                          + '        }' + chr(10)
+                          + '    }'), 1)
+        write_text(sr, t)
+        log('   + SurfaceView：surfaceChanged 把 w×h 下发给 mpv')
+
+    # tk：PlayerHelper 的渲染判定统一由 apply_render_scope（U151）负责，这里不再注入
+
+
+def apply_player_btn_text():
+    """U150：底栏去掉「硬解/软解」两个汉字（IJK 已删，这按钮没意义）；
+    内核按钮在自动模式下显示「自动·EXO / 自动·MPV」，能看出自动+当前实际在跑哪个。"""
+    L = chr(10)
+    vc = jp('app/src/main/java/com/github/tvbox/osc/player/controller/VodController.java')
+    t = read_text(vc)
+    if 'tkPlayerNameText' in t:
+        log('   = 内核按钮文案已改过（幂等跳过）')
+    else:
+        # ① 内核按钮文案：自动模式带上实际内核
+        a = '            mPlayerBtn.setText(getPlayerShortName(playerType));'
+        if t.count(a) != 1:
+            fail('内核按钮锚点丢失：文案', 'apply_player_btn_text')
+        t = t.replace(a, '            mPlayerBtn.setText(tkPlayerNameText(playerType));', 1)
+
+        # ② 硬解/软解：文字与按钮一起去掉
+        a = '            mPlayerIJKBtn.setText(getCodecShortName(mPlayerConfig.getString("ijk")));' + L
+        if t.count(a) != 1:
+            fail('内核按钮锚点丢失：ijk 文案', 'apply_player_btn_text')
+        t = t.replace(a, '', 1)
+
+        a = ('            mPlayerIJKBtn.setVisibility((playerType >= 1 && playerType <= 4) ? (!tkPortraitNow ? VISIBLE : INVISIBLE) : INVISIBLE);   // tk：含自动')
+        if t.count(a) != 1:
+            fail('内核按钮锚点丢失：ijk 显隐', 'apply_player_btn_text')
+        t = t.replace(a, '            mPlayerIJKBtn.setVisibility(GONE);   // tk：硬解/软解 已下线，不再显示', 1)
+
+        # ③ 新方法：自动模式拼上实际内核
+        a = '    private String getPlayerShortName(int playerType) {'
+        if t.count(a) != 1:
+            fail('内核按钮锚点丢失：方法位', 'apply_player_btn_text')
+        t = t.replace(a, ('    /** tk：自动模式下显示「自动·实际内核」，手动模式就显示内核名 */' + L
+                          + '    private String tkPlayerNameText(int playerType) {' + L
+                          + '        try {' + L
+                          + '            if (playerType == 4) {' + L
+                          + '                boolean tkMpv = mPlayerConfig != null && "mpv".equals(mPlayerConfig.optString("tkAuto", ""));' + L
+                          + '                return tkMpv ? "自动·MPV" : "自动·EXO";' + L
+                          + '            }' + L
+                          + '        } catch (Throwable ignored) {' + L
+                          + '        }' + L
+                          + '        return PlayerHelper.getPlayerName(playerType);' + L
+                          + '    }' + L + L + a), 1)
+
+        # ④ 竖屏「更多」弹窗里也去掉硬解/软解那一项
+        a = ('            final View[] targets = new View[]{mPlayrefresh, mPlayerBtn, mPlayerIJKBtn,' + L
+             + '                    mPlayerTimeResetBtn, mAudioTrackBtn, mVideoTrackBtn};' + L
+             + '            String[] items = {"重播", "默认播放器", "硬解/软解", "重置片头片尾", "音轨", "视轨"};')
+        if t.count(a) != 1:
+            fail('内核按钮锚点丢失：竖屏更多', 'apply_player_btn_text')
+        t = t.replace(a, ('            final View[] targets = new View[]{mPlayrefresh, mPlayerBtn,' + L
+                          + '                    mPlayerTimeResetBtn, mAudioTrackBtn, mVideoTrackBtn};' + L
+                          + '            String[] items = {"重播", "默认播放器", "重置片头片尾", "音轨", "视轨"};'), 1)
+        write_text(vc, t)
+        log('   + 内核按钮：自动模式显示 自动·EXO / 自动·MPV；硬解/软解 文字与按钮一起下线')
+
+
+def apply_render_scope():
+    """U151：渲染层只跟随内核——EXO 用 TextureView（原状、画面完整），MPV（含自动已降级到 MPV）用 SurfaceView。
+    两个关键点：
+      1) PlayerHelper 里 cfg 的 "pr" 会覆盖 renderType，所以判定必须放在 playerType 最终确定之后；
+      2) 之前的 U149 会把 "自动(4)" 也按到 SurfaceView，必须把这种旧判定清干净，否则第二遍跑脚本会被重新插回。"""
+    L = chr(10)
+    ph = jp('app/src/main/java/com/github/tvbox/osc/util/PlayerHelper.java')
+    t = read_text(ph)
+
+    # ① 清掉历史遗留的"自动也 SurfaceView"判定（含注释变体），按行处理
+    lines = t.split(L)
+    out = []
+    src_render = ('renderType = (playerType == 3) ? 1 : 0;', 'renderType = 1;   // tk：MPV 用 SurfaceView；EXO 保持 TextureView')
+    killed = 0
+    for ln in lines:
+        s2 = ln.strip()
+        bad = False
+        if re.search(r'if \(playerType == 3 \|\| playerType == 4\) renderType = 1;', s2):
+            bad = True
+        if re.search(r'if \(playType == 3 \|\| playType == 4\) renderType = 1;', s2):
+            bad = True
+        if s2.startswith('if (playerType == 3) renderType = 1;   // tk：MPV 走 SurfaceView（TextureView 下 mpv 会裁）'):
+            bad = True
+        if s2.startswith('if (playerType == 4 && playerCfg != null && "mpv".equals(playerCfg.optString("tkAuto", ""))) renderType = 1;'):
+            bad = True
+        if s2.startswith('// tk：渲染层在这里不动，等 playerType 定了再统一判定'):
+            bad = True
+        if s2.startswith('// tk：自动首发 EXO 用 TextureView，画面不会被测量裁切'):
+            bad = True
+        if bad:
+            killed += 1
+            continue
+        out.append(ln)
+    if killed:
+        t = L.join(out)
+        log('   + 清掉 %d 行历史「自动也 SurfaceView」判定' % killed)
+
+    # ② 无 cfg 的 updateCfg(VideoView) 分支（若还在）：只有 playType==3 才 SurfaceView
+    a = ('        int renderType = Hawk.get(HawkConfig.PLAY_RENDER, 0);' + L
+         + '        RenderViewFactory renderViewFactory = null;')
+    if a in t and 'if (playType == 3) renderType = 1;' not in t:
+        t = t.replace(a, ('        int renderType = Hawk.get(HawkConfig.PLAY_RENDER, 0);' + L
+                          + '        if (playType == 3) renderType = 1;   // tk：MPV 用 SurfaceView；EXO 保持 TextureView' + L
+                          + '        RenderViewFactory renderViewFactory = null;'), 1)
+
+    # ③ 终判：放在 playerType 定下来之后
+    if 'tk：渲染层跟随内核（终判）' not in t:
+        a = ('            playerType = tkToMpv ? 3 : 2;' + L
+             + '        }')
+        if t.count(a) != 1:
+            fail('渲染范围锚点丢失：自动映射块', 'apply_render_scope')
+        t = t.replace(a, ('            playerType = tkToMpv ? 3 : 2;' + L
+                          + '        }' + L
+                          + '        // tk：渲染层跟随内核（终判）：EXO/其它=TextureView，MPV=SurfaceView' + L
+                          + '        renderType = (playerType == 3) ? 1 : 0;'), 1)
+
+    write_text(ph, t)
+
+    # ④ 自检：产物里不允许再出现"自动=SurfaceView"的旧判定
+    chk = read_text(ph)
+    for bad in ('playerType == 3 || playerType == 4) renderType', 'playType == 3 || playType == 4) renderType'):
+        if bad in chk:
+            fail('渲染范围自检失败：仍有旧判定 %s' % bad, 'apply_render_scope')
+    if ('renderType = (playerType == 3) ? 1 : 0;' not in chk
+            and 'U158 渲染层统一 TextureView' not in chk
+            and 'U167 渲染层统一 SurfaceView' not in chk):
+        fail('渲染范围自检失败：终判缺失', 'apply_render_scope')
+    log('   = 渲染层已跟随内核（EXO=TextureView、MPV=SurfaceView）')
+
+
+def apply_render_dead_cleanup():
+    """U153：清掉 PlayerHelper 里的渲染死代码，行为不变——
+    getRenderName() 全工程无引用；updateCfg(VideoView) 单参重载无任何调用点（且缺 setScreenScaleType，本身不完整）。"""
+    ph = jp('app/src/main/java/com/github/tvbox/osc/util/PlayerHelper.java')
+    t = read_text(ph)
+    if 'tk：渲染死代码已清' in t:
+        log('   = 渲染死代码已清（幂等跳过）')
+        return
+
+    # ① getRenderName
+    s = t.find('    public static String getRenderName(int renderType) {')
+    if s > 0:
+        e = t.find('        } else {', s)
+        if e < 0:
+            fail('死代码锚点丢失：getRenderName', 'apply_render_dead_cleanup')
+        e2 = t.find(chr(10) + '    }' + chr(10), e)
+        if e2 < 0:
+            fail('死代码锚点丢失：getRenderName 结尾', 'apply_render_dead_cleanup')
+        e = e2 + len(chr(10) + '    }' + chr(10))
+        t = t[:s] + t[e:]
+        log('   + 删除 getRenderName()（无引用）')
+
+    # ② updateCfg(VideoView) 单参重载
+    s = t.find('    public static void updateCfg(VideoView videoView) {')
+    if s > 0:
+        e = t.find(chr(10) + '    public static void init() {', s)
+        if e < 0:
+            fail('死代码锚点丢失：updateCfg(VideoView)', 'apply_render_dead_cleanup')
+        t = t[:s] + t[e+1:]
+        log('   + 删除 updateCfg(VideoView) 单参重载（无调用点）')
+
+    t = t.replace('    // tk：IJK 已并入 MPV，库也从包里移除了，任何路径都别再尝试加载',
+                  '    // tk：渲染死代码已清（getRenderName / 单参 updateCfg）；IJK 已并入 MPV，库也从包里移除了，任何路径都别再尝试加载', 1)
+    write_text(ph, t)
+
+
+def apply_mpv_surface_fullscreen():
+    """U154：MPV 用的 SurfaceView 固定铺满父容器。
+    原来它跟 TextureView 一样按视频比例测量，MPV 上报的尺寸跟视频比例对不上，
+    结果整块播放区被缩小/位移：控制层跟着缩 → 上下滑音量亮度区域错位、底部菜单位移，
+    切集/切内核重新测量时画面还要跳一下。画面缩放交给 mpv 自己（keepaspect），不再由 View 决定。"""
+    L = chr(10)
+    sp = jp('app/src/main/java/com/github/tvbox/osc/player/render/SurfaceRenderView.java')
+    t = read_text(sp)
+    if '等比之后画面正好填满这块 surface' in t:
+        log('   = 已由 U157 接管（按比例 contain + 居中），U154 的铺满跳过')
+        return
+    if 'tk：SurfaceView 固定铺满' in t:
+        log('   = SurfaceView 已铺满（幂等跳过）')
+        return
+
+    a = ('    @Override' + L
+         + '    protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {' + L
+         + '        int[] measuredSize = mMeasureHelper.doMeasure(widthMeasureSpec, heightMeasureSpec);' + L
+         + '        setMeasuredDimension(measuredSize[0], measuredSize[1]);' + L
+         + '    }')
+    if t.count(a) != 1:
+        fail('SurfaceView 锚点丢失：onMeasure', 'apply_mpv_surface_fullscreen')
+    t = t.replace(a, ('    @Override' + L
+                      + '    protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {' + L
+                      + '        // tk：SurfaceView 固定铺满父容器，画面比例交给 mpv（keepaspect），' + L
+                      + '        // 不再按视频尺寸缩 View——缩了会让控制层跟着缩、手势区域错位、切集时跳一下' + L
+                      + '        setMeasuredDimension(getDefaultSize(getSuggestedMinimumWidth(), widthMeasureSpec),' + L
+                      + '                getDefaultSize(getSuggestedMinimumHeight(), heightMeasureSpec));' + L
+                      + '    }'), 1)
+
+    # 不抢触摸/焦点，手势交给上层的控制层
+    a = ('        mMeasureHelper = new MeasureHelper();' + L
+         + '        SurfaceHolder surfaceHolder = getHolder();')
+    if t.count(a) == 1:
+        t = t.replace(a, ('        mMeasureHelper = new MeasureHelper();' + L
+                          + '        setClickable(false);   // tk：不抢触摸，音量/亮度滑屏交给控制层' + L
+                          + '        setFocusable(false);' + L
+                          + '        SurfaceHolder surfaceHolder = getHolder();'), 1)
+
+    write_text(sp, t)
+    log('   + SurfaceView：固定铺满 + 不抢触摸（手势/菜单位置回归）')
+
+
+def apply_chaquopy_python():
+    """U156：把项目自带的 Chaquopy Python 运行时真正编进包，让 type:3 + .py 的源（如「我要吃瓜」）
+    在同一个 App 里跑起来——不装第二个客户端、不删源。
+    原来一直只跑 assembleJavaRelease（纯 Java 变体），Python 运行时根本没进包，
+    所以 .py 源点进去就是空白，跟源本身无关。
+    四处改动：Chaquopy 12.0.1→14.0.2、pyramid 的 buildPython 指向 python3、
+    app 启用插件并装 pip 依赖、pyramid 的 minSdk→21（Chaquopy 硬要求）。"""
+    L = chr(10)
+
+    # 1) 根 build.gradle：Chaquopy 12.0.1 只认 Python 3.8，升到 14.0.2（3.8~3.11）
+    p = jp('build.gradle')
+    t = read_text(p)
+    if 'com.chaquo.python:gradle:14.0.2' not in t:
+        if 'com.chaquo.python:gradle:12.0.1' not in t:
+            fail('根 build.gradle 找不到 Chaquopy classpath', 'apply_chaquopy_python')
+        write_text(p, t.replace('com.chaquo.python:gradle:12.0.1', 'com.chaquo.python:gradle:14.0.2'))
+        log('Chaquopy 12.0.1 → 14.0.2（原版只认 Python 3.8）')
+
+    # 2) pyramid：buildPython 不能指向 Windows 路径；minSdk 必须 ≥21
+    p = jp('pyramid/build.gradle')
+    t = read_text(p)
+    t2 = re.sub(r'buildPython\("[^"]*"\)', 'buildPython("python3")', t)
+    t2 = t2.replace('minSdkVersion 19', 'minSdkVersion 21')
+    if t2 != t:
+        write_text(p, t2)
+        log('pyramid：buildPython → python3、minSdk → 21')
+
+    # 3) app：启用 Chaquopy、装 pip 依赖、并入 pyramid 的 Python 源码
+    p = jp('app/build.gradle')
+    t = read_text(p)
+    changed = False
+    if "apply plugin: 'com.chaquo.python'" not in t:
+        a = "apply plugin: 'com.android.application'"
+        if t.count(a) != 1:
+            fail('app/build.gradle 找不到 application 插件行', 'apply_chaquopy_python')
+        t = t.replace(a, a + L + "apply plugin: 'com.chaquo.python'", 1)
+        changed = True
+    if 'buildPython "python3"' not in t:
+        a = '        //设置room的Schema的位置'
+        if t.count(a) != 1:
+            fail('app/build.gradle 找不到 defaultConfig 锚点', 'apply_chaquopy_python')
+        blk = ('        python {' + L
+               + '            buildPython "python3"' + L
+               + '            pip {' + L
+               + '                install "requests"' + L
+               + '                install "lxml"' + L
+               + '                install "ujson"' + L
+               + '                install "pyquery==2.0.2"' + L
+               + '                install "jsonpath"' + L
+               + '                install "cachetools"' + L
+               + '                install "pycryptodome"' + L
+               + '                install "beautifulsoup4"' + L
+               + '            }' + L
+               + '        }' + L)
+        t = t.replace(a, blk + a, 1)
+        changed = True
+    if '../pyramid/src/python' not in t:
+        a = '    packagingOptions {'
+        if t.count(a) != 1:
+            fail('app/build.gradle 找不到 packagingOptions', 'apply_chaquopy_python')
+        blk = ('    sourceSets {' + L
+               + '        main {' + L
+               + "            python.srcDirs = ['src/main/python', '../pyramid/src/python']" + L
+               + '        }' + L
+               + '    }' + L + L)
+        t = t.replace(a, blk + a, 1)
+        changed = True
+    if changed:
+        write_text(p, t)
+        log('app：启用 Chaquopy、并入 pyramid 的 py 源码、装 requests/lxml 等')
+
+    # 4) 云端 workflow：runner 的 python3 必须是 3.10（24.04 自带 3.12，Chaquopy 14 不认）
+    wf = jp('.github/workflows/build-apk.yml')
+    if os.path.exists(wf):
+        t = read_text(wf)
+        if 'setup-python' not in t:
+            a = '      - name: 8. 编译 arm64 变体（python64）'
+            if t.count(a) == 1:
+                blk = ('      - name: 7.5 固定 Python 3.10（Chaquopy 14 只认 3.8~3.11）' + L
+                       + '        uses: actions/setup-python@v5' + L
+                       + '        with:' + L
+                       + "          python-version: '3.10'" + L + L)
+                write_text(wf, t.replace(a, blk + a, 1))
+                log('workflow：编译前固定 Python 3.10')
+            else:
+                log('   ! workflow 里没找到编译步骤锚点，跳过（云端需自行保证 python3 为 3.10）')
+
+
+def apply_mpv_render_lite():
+    """U157：MPV + SurfaceView 的三个手感问题一起修。
+    1) 竖屏画面跑到上面、比例发扁：U154 把 SurfaceView 改成铺满父容器，mpv 就把画面顶在
+       surface 左上角（它按 surface 尺寸排版，不做垂直居中）。改回按视频比例 contain，
+       并在父容器里 gravity=center 居中——画面既不会偏，控制层也还是全屏。
+    2) 亮度滑不动：亮度走的是 window 的 screenBrightness，对 SurfaceView 的独立 surface 无效
+       （TextureView 才受影响）。这一版先加蒙版，U159 已整体改成内核内部调光。
+    3) 音量滑不动：系统 STREAM_MUSIC 音量对 mpv 的 audiotrack 直出不总是生效，滑动时同步把
+       音量下发给 mpv 的 volume 属性。"""
+    L = chr(10)
+
+    # ---------- 1. SurfaceRenderView：按比例 contain + 居中 + 尺寸同步 ----------
+    p = jp('app/src/main/java/com/github/tvbox/osc/player/render/SurfaceRenderView.java')
+    t = read_text(p)
+    a = ('    @Override' + L
+         + '    protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {' + L
+         + '        // tk：SurfaceView 固定铺满父容器，画面比例交给 mpv（keepaspect），' + L
+         + '        // 不再按视频尺寸缩 View——缩了会让控制层跟着缩、手势区域错位、切集时跳一下' + L
+         + '        setMeasuredDimension(getDefaultSize(getSuggestedMinimumWidth(), widthMeasureSpec),' + L
+         + '                getDefaultSize(getSuggestedMinimumHeight(), heightMeasureSpec));' + L
+         + '    }')
+    new = ('    @Override' + L
+           + '    protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {' + L
+           + '        // tk：按视频比例 contain（不再铺满）。铺满时 mpv 会把画面顶在 surface 左上角，' + L
+           + '        // 竖屏就整体跑到上面去；等比之后画面正好填满这块 surface。' + L
+           + '        int[] size = mMeasureHelper.doMeasure(widthMeasureSpec, heightMeasureSpec);' + L
+           + '        setMeasuredDimension(size[0], size[1]);' + L
+           + '    }' + L
+           + L
+           + '    @Override' + L
+           + '    protected void onAttachedToWindow() {' + L
+           + '        super.onAttachedToWindow();' + L
+           + '        // tk：等比缩小后 FrameLayout 默认摆在左上，这里改成居中，画面不再偏一边' + L
+           + '        try {' + L
+           + '            android.view.ViewParent vp = getParent();' + L
+           + '            if (vp instanceof android.widget.FrameLayout) {' + L
+           + '                android.view.ViewGroup.LayoutParams lp = getLayoutParams();' + L
+           + '                if (lp instanceof android.widget.FrameLayout.LayoutParams) {' + L
+           + '                    ((android.widget.FrameLayout.LayoutParams) lp).gravity = android.view.Gravity.CENTER;' + L
+           + '                    setLayoutParams(lp);' + L
+           + '                }' + L
+           + '            }' + L
+           + '        } catch (Throwable ignored) {' + L
+           + '        }' + L
+           + '    }' + L
+           + L
+           + '    @Override' + L
+           + '    protected void onSizeChanged(int w, int h, int oldw, int oldh) {' + L
+           + '        super.onSizeChanged(w, h, oldw, oldh);' + L
+           + '        // tk：尺寸一变就告诉 mpv，别让它按旧尺寸排版（竖横屏切换必踩）' + L
+           + '        if (mMediaPlayer instanceof com.github.tvbox.osc.player.MpvKernelPlayer) {' + L
+           + '            ((com.github.tvbox.osc.player.MpvKernelPlayer) mMediaPlayer).tkSetSurfaceSize(w, h);' + L
+           + '        }' + L
+           + '    }')
+    if t.count(a) == 1:
+        t = t.replace(a, new, 1)
+        write_text(p, t)
+        log('SurfaceRenderView：按比例 contain + 居中 + 尺寸实时同步')
+    elif '等比之后画面正好填满这块 surface' in t:
+        log('  = SurfaceRenderView 已改（幂等跳过）')
+    else:
+        fail('SurfaceRenderView.onMeasure 锚点丢失', 'apply_mpv_render_lite')
+
+
+
+
+
+
+def apply_render_unify():
+    """U158：把 MPV 也拉回 TextureView，和 EXO 共用同一套渲染视图。
+    起因：MPV 用 SurfaceView 后，滑动调亮度完全没反应（window 亮度对独立 surface 无效），
+    音量也时有时无，手势还容易被 surface 吃掉——EXO 一切正常，就是因为它是 TextureView。
+    做法：渲染层统一 TextureView（MPV 本来就能往 SurfaceTexture 上出画面），
+    比例仍由 MeasureHelper 按视频算、居中摆放；MPV 侧补一个尺寸回传，避免按旧尺寸排版；
+    亮度交回 window.screenBrightness——TextureView 吃窗口亮度，和 EXO 完全同一条路，不再叠任何蒙版（蒙版会压掉层次、发闷）。"""
+    L = chr(10)
+
+    # ---------- 1. PlayerHelper：渲染层恒为 TextureView ----------
+    p = jp('app/src/main/java/com/github/tvbox/osc/util/PlayerHelper.java')
+    t = read_text(p)
+    a = '        renderType = (playerType == 3) ? 1 : 0;'
+    if a in t:
+        t = t.replace(a, '        renderType = 0;   // tk：U158 渲染层统一 TextureView（EXO/MPV 同一套视图，手势/亮度/比例一致）', 1)
+        write_text(p, t)
+        log('PlayerHelper：渲染层统一 TextureView')
+    elif 'U167 渲染层统一 SurfaceView' in t:
+        log('  = 渲染层已是统一 SurfaceView（U167 幂等跳过）')
+    elif 'U158 渲染层统一 TextureView' in t:
+        log('  = 渲染层已是统一 TextureView（幂等跳过）')
+    else:
+        fail('PlayerHelper 渲染判定锚点丢失', 'apply_render_unify')
+
+    t = read_text(p)
+    if '        if (playType == 3) renderType = 1;' in t:
+        t = t.replace('        if (playType == 3) renderType = 1;', '        renderType = 0;   // tk：U158 与上面一致，统一 TextureView', 1)
+        write_text(p, t)
+        log('PlayerHelper：无配置分支同步 TextureView')
+
+    # ---------- 2. AbstractPlayer：加尺寸回传钩子 ----------
+    p = jp('player/src/main/java/xyz/doikki/videoplayer/player/AbstractPlayer.java')
+    t = read_text(p)
+    if 'setSurfaceSize' not in t:
+        a = '    public abstract void setDisplay(SurfaceHolder holder);'
+        if t.count(a) != 1:
+            fail('AbstractPlayer 锚点丢失', 'apply_render_unify')
+        t = t.replace(a, a + L + L
+                      + '    /** tk：渲染面尺寸变化（MPV 靠它纠正排版，其它播放器不用管） */' + L
+                      + '    public void setSurfaceSize(int w, int h) {' + L
+                      + '    }', 1)
+        write_text(p, t)
+        log('AbstractPlayer：加 setSurfaceSize 钩子')
+    else:
+        log('  = setSurfaceSize 已存在（幂等跳过）')
+
+    # ---------- 3. MpvKernelPlayer：把尺寸转给 mpv ----------
+    p = jp('app/src/main/java/com/github/tvbox/osc/player/MpvKernelPlayer.java')
+    t = read_text(p)
+    if 'public void setSurfaceSize(' not in t:
+        a = ('    public void tkSetSurfaceSize(int w, int h) {' + L
+             + '        try {' + L
+             + '            if (mInited && w > 0 && h > 0) MPVLib.setPropertyString("android-surface-size", w + "x" + h);' + L
+             + '        } catch (Throwable ignored) {' + L
+             + '        }' + L
+             + '    }')
+        if t.count(a) != 1:
+            fail('MpvKernelPlayer 锚点丢失', 'apply_render_unify')
+        t = t.replace(a, a + L + L
+                      + '    @Override' + L
+                      + '    public void setSurfaceSize(int w, int h) {' + L
+                      + '        tkSetSurfaceSize(w, h);' + L
+                      + '    }', 1)
+        write_text(p, t)
+        log('MpvKernelPlayer：setSurfaceSize → mpv')
+    else:
+        log('  = MpvKernelPlayer.setSurfaceSize 已存在（幂等跳过）')
+
+    # ---------- 4. TextureRenderView：居中 + 尺寸回调 ----------
+    p = jp('player/src/main/java/xyz/doikki/videoplayer/render/TextureRenderView.java')
+    t = read_text(p)
+    a = ('    protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {' + L
+         + '        int[] measuredSize = mMeasureHelper.doMeasure(widthMeasureSpec, heightMeasureSpec);' + L
+         + '        setMeasuredDimension(measuredSize[0], measuredSize[1]);' + L
+         + '    }')
+    if 'tk：等比缩小后居中' not in t:
+        if t.count(a) != 1:
+            fail('TextureRenderView.onMeasure 锚点丢失', 'apply_render_unify')
+        t = t.replace(a, a + L + L
+                      + '    @Override' + L
+                      + '    protected void onAttachedToWindow() {' + L
+                      + '        super.onAttachedToWindow();' + L
+                      + '        // tk：等比缩小后居中（FrameLayout 默认摆左上，画面会偏一边）' + L
+                      + '        try {' + L
+                      + '            android.view.ViewParent vp = getParent();' + L
+                      + '            if (vp instanceof android.widget.FrameLayout) {' + L
+                      + '                android.view.ViewGroup.LayoutParams lp = getLayoutParams();' + L
+                      + '                if (lp instanceof android.widget.FrameLayout.LayoutParams) {' + L
+                      + '                    ((android.widget.FrameLayout.LayoutParams) lp).gravity = android.view.Gravity.CENTER;' + L
+                      + '                    setLayoutParams(lp);' + L
+                      + '                }' + L
+                      + '            }' + L
+                      + '        } catch (Throwable ignored) {' + L
+                      + '        }' + L
+                      + '    }', 1)
+        write_text(p, t)
+        log('TextureRenderView：等比居中')
+
+    t = read_text(p)
+    a = ('    public void onSurfaceTextureSizeChanged(SurfaceTexture surface, int width, int height) {' + L
+         + L
+         + '    }')
+    if 'setSurfaceSize(width, height)' not in t:
+        if t.count(a) != 1:
+            fail('TextureRenderView 尺寸回调锚点丢失', 'apply_render_unify')
+        t = t.replace(a, ('    public void onSurfaceTextureSizeChanged(SurfaceTexture surface, int width, int height) {' + L
+                          + '        // tk：尺寸一变就告诉播放器（mpv 按这个尺寸排版，旧尺寸会画偏）' + L
+                          + '        try {' + L
+                          + '            if (mMediaPlayer != null) mMediaPlayer.setSurfaceSize(width, height);' + L
+                          + '        } catch (Throwable ignored) {' + L
+                          + '        }' + L
+                          + '    }'), 1)
+        write_text(p, t)
+        log('TextureRenderView：尺寸回传播放器')
+
+
+
+
+
+
+def apply_kernel_text_unify():
+    """U162：内核这块只留三个名字：EXO / MPV / 自动。
+    之前自动模式在按钮上拼成「自动·EXO」「自动·MPV」，多出来的后缀用户明确不要；
+    手动模式本来就是纯名字，这里把自动那一段后缀去掉，三个状态文字完全对称。"""
+    L = chr(10)
+    vc = jp('app/src/main/java/com/github/tvbox/osc/player/controller/VodController.java')
+    t = read_text(vc)
+    if '"自动·MPV"' not in t and '自动·EXO' not in t:
+        log('   = 内核按钮文案已是纯名字（幂等跳过）')
+        return
+    a = ('            if (playerType == 4) {' + L
+         + '                boolean tkMpv = mPlayerConfig != null && "mpv".equals(mPlayerConfig.optString("tkAuto", ""));' + L
+         + '                return tkMpv ? "自动·MPV" : "自动·EXO";' + L
+         + '            }')
+    if t.count(a) != 1:
+        fail('内核按钮文案锚点丢失', 'apply_kernel_text_unify')
+    t = t.replace(a, '            // tk：U162 自动模式只显示「自动」，不再拼实际内核后缀（用户要求三项纯名字）', 1)
+    write_text(vc, t)
+    log('内核按钮：自动·EXO / 自动·MPV → 纯「EXO / MPV / 自动」')
+
+
+def apply_mpv_loading():
+    """U162：MPV 起播那段没有加载圈。
+    mpv 只在 paused-for-cache 翻转时通知 UI，而「loadfile 到出首帧」这一段它一直没进缓冲态，
+    所以看着像黑屏干等。这里起播就发 BUFFERING_START，首个视频尺寸到达（=已出画面）再发 END。"""
+    L = chr(10)
+    p = jp('app/src/main/java/com/github/tvbox/osc/player/MpvKernelPlayer.java')
+    t = read_text(p)
+    if 'tk：起播就转圈' in t:
+        log('  = MPV 起播加载圈已存在（幂等跳过）')
+        return
+    a = ('            mPositionMs = 0L;' + L
+         + '            mDurationMs = 0L;' + L
+         + '            MPVLib.command(new String[]{"loadfile", path, "replace"});')
+    if t.count(a) != 1:
+        fail('MPV loadfile 锚点丢失', 'apply_mpv_loading')
+    t = t.replace(a, a + L
+                  + '            // tk：起播就转圈，出画面再收 —— mpv 只在缓冲态翻转时通知 UI，起播这段没人管' + L
+                  + '            if (!mBuffering) {' + L
+                  + '                mBuffering = true;' + L
+                  + '                postInfo(MEDIA_INFO_BUFFERING_START);' + L
+                  + '            }', 1)
+
+    b = ('            if ("dwidth".equals(name)) {' + L
+         + '                mVideoW = (int) value;' + L
+         + '                postVideoSize();')
+    if t.count(b) != 1:
+        fail('MPV dwidth 锚点丢失', 'apply_mpv_loading')
+    t = t.replace(b, b + L
+                  + '                // tk：首帧尺寸到了就是已经出画面，收圈（直播同样走这条）' + L
+                  + '                if (mBuffering) {' + L
+                  + '                    mBuffering = false;' + L
+                  + '                    postInfo(MEDIA_INFO_BUFFERING_END);' + L
+                  + '                }', 1)
+    write_text(p, t)
+    log('MpvKernelPlayer：起播转圈 / 出画面收圈')
+
+
+def apply_cast_sdk_guard():
+    """U163：投屏按钮在 Android 11 以下点了没反应。
+    上游原本就写了「SDK<30 隐藏」，我们重排横屏/竖屏控制层时把它写成了恒 VISIBLE，
+    老盒子（Android 9/10）上就多一个按了没反应的键。这里恢复上游判据，三处一起改。"""
+    vc = jp('app/src/main/java/com/github/tvbox/osc/player/controller/VodController.java')
+    t = read_text(vc)
+    old = 'mCastBtn.setVisibility(VISIBLE);'
+    new = ('mCastBtn.setVisibility(Build.VERSION.SDK_INT < 30 ? GONE : VISIBLE);'
+           '   // tk：低版本没有投屏通道，跟上游一致隐藏')
+    n = t.count(old)
+    if n == 0:
+        if t.count(new) >= 3:
+            log('   = 投屏按钮已按 SDK 判断（幂等跳过）')
+            return
+        fail('投屏按钮锚点丢失', 'apply_cast_sdk_guard')
+    if n != 3:
+        fail('投屏按钮出现 %d 处（预期 3 处：初始化/竖屏/通用）' % n, 'apply_cast_sdk_guard')
+    t = t.replace(old, new)
+    write_text(vc, t)
+    log('投屏按钮：恒显示 → SDK<30 隐藏（3 处，恢复上游判据）')
+
+
+def apply_decoder_menu_dedup():
+    """U163：直播「播放解码」菜单多出第 4 项，且第 4 项点了没反应。
+    U148 已把菜单项改成 自动/EXO/MPV，但上游「MPV 可用就再 add 一项」那段没删，
+    结果菜单是 自动/EXO/MPV/mpv 四项；而 changeLivePlayerType 只认 0/1/2，
+    点第 4 项直接落 default，pl 不变 —— 选了等于没选，现象就是「MPV 不管用」。
+    顺手修掉点播侧那句已过时的方法注释（只改注释，不动逻辑）。"""
+    L = chr(10)
+    ac = jp('app/src/main/java/com/github/tvbox/osc/api/ApiConfig.java')
+    t = read_text(ac)
+    a = ('        try {' + L
+         + '            if (com.github.tvbox.osc.player.MpvKernelPlayer.isSupported(com.github.tvbox.osc.base.App.getInstance())) {' + L
+         + '                playerDecoderItems.add("mpv");' + L
+         + '            }' + L
+         + '        } catch (Throwable ignored) {' + L
+         + '        }')
+    if t.count(a) == 1:
+        t = t.replace(a, '        // tk：U163 删掉这层重复追加 —— 上面已是 自动/EXO/MPV 三项，再 add("mpv") 变四项，'
+                         '而 changeLivePlayerType 只认 0/1/2，第 4 项点了没反应', 1)
+        write_text(ac, t)
+        log('   + 直播解码菜单：去掉重复的第 4 项 "mpv"，只留 自动 / EXO / MPV')
+    elif 'playerDecoderItems.add("mpv")' not in t:
+        log('   = 直播解码菜单已无重复项（幂等跳过）')
+    else:
+        fail('直播解码重复项锚点丢失', 'apply_decoder_menu_dedup')
+
+    vc = jp('app/src/main/java/com/github/tvbox/osc/player/controller/VodController.java')
+    t = read_text(vc)
+    old_c = '    /** tk：自动模式下显示「自动·实际内核」，手动模式就显示内核名 */'
+    if old_c in t:
+        t = t.replace(old_c, '    /** tk：内核名统一由 PlayerHelper.getPlayerName 提供（自动也只显示「自动」） */', 1)
+        write_text(vc, t)
+        log('   + 点播内核按钮：修掉过时注释（原写「自动·实际内核」）')
+
+
+def apply_kernel_drop_other():
+    """U164：内核弹窗里的「其他」没用 —— 它只是"调外部应用打开"，和切内核不是一回事，
+    放在内核列表里容易误点（点了画面就跳出去）。直接不让它出现在列表里。"""
+    p = jp('app/src/main/java/com/github/tvbox/osc/util/PlayerHelper.java')
+    t = read_text(p)
+    old = 'playersExist.put(16, true);'
+    new = 'playersExist.put(16, false);   // tk：U164 「其他」不进内核菜单（那是外部应用，不是内核）'
+    if old in t:
+        t = t.replace(old, new, 1)
+        write_text(p, t)
+        log('   + 内核菜单：去掉「其他」一项')
+    elif new in t:
+        log('   = 「其他」已移除（幂等跳过）')
+    elif 'playersExist.put(16' not in t:
+        # U173：外播扩展撤了，「其他」这一项根本不存在，上游本来就没有，什么都不做
+        log('   = 外播扩展已撤销，本就没有「其他」项（跳过）')
+    else:
+        fail('「其他」内核项锚点丢失', 'apply_kernel_drop_other')
+
+
+def apply_switch_no_jitter():
+    """U164：EXO ↔ MPV 切内核时画面左右抖一下。
+    原因：切内核会 setUrl 重新起播，VideoView 把 mVideoSize 清零；addDisplay() 重建的渲染视图
+    拿不到宽高，先按容器铺满量了一次，等新内核报出宽高再缩回比例 —— 这一胀一缩就是那次抖动。
+    修法：另存一份「上一个内核量到的尺寸」（不随 release/setUrl 清空），重建视图时先预置，
+    首帧测量就是最终比例，不再二次变化。"""
+    L = chr(10)
+    p = jp('player/src/main/java/xyz/doikki/videoplayer/player/VideoView.java')
+    t = read_text(p)
+    if 'tkLastSize' in t:
+        log('   = 切内核尺寸预置已存在（幂等跳过）')
+        return
+    a = '    protected int[] mVideoSize = {0, 0};'
+    if t.count(a) != 1:
+        fail('尺寸预置锚点丢失：mVideoSize', 'apply_switch_no_jitter')
+    t = t.replace(a, a + L
+        + '    // tk：U164 切内核时 mVideoSize 会被 setUrl/release 清零，新视图只能先铺满再缩回比例，' + L
+        + '    //     看着就是左右抖一下。这里另存一份，重建视图时直接预置成最终比例。' + L
+        + '    private int[] tkLastSize = {0, 0};', 1)
+
+    b = ('    public void onVideoSizeChanged(int videoWidth, int videoHeight) {' + L
+         + '        mVideoSize[0] = videoWidth;' + L
+         + '        mVideoSize[1] = videoHeight;')
+    if t.count(b) != 1:
+        fail('尺寸预置锚点丢失：onVideoSizeChanged', 'apply_switch_no_jitter')
+    t = t.replace(b, b + L
+        + '        tkLastSize[0] = videoWidth;' + L
+        + '        tkLastSize[1] = videoHeight;', 1)
+
+    c = '        mPlayerContainer.addView(mRenderView.getView(), 0, params);'
+    if t.count(c) != 1:
+        fail('尺寸预置锚点丢失：addDisplay', 'apply_switch_no_jitter')
+    t = t.replace(c, c + L
+        + '        // tk：U164 新视图先套上上一份尺寸，避免「铺满 → 缩回」那一下' + L
+        + '        try {' + L
+        + '            if (tkLastSize[0] > 0 && tkLastSize[1] > 0) {' + L
+        + '                mRenderView.setScaleType(mCurrentScreenScaleType);' + L
+        + '                mRenderView.setVideoSize(tkLastSize[0], tkLastSize[1]);' + L
+        + '            }' + L
+        + '        } catch (Throwable ignored) {' + L
+        + '        }', 1)
+    write_text(p, t)
+    log('   + 切内核不再抖动：新视图预置上一份视频尺寸')
+
+
+def apply_mpv_perf():
+    """U164：MPV 播放不如 EXO 流畅。
+    架构上 EXO 是 MediaCodec 直出，MPV 要过一层 GL 合成与缩放，天生多一层开销；
+    但默认 gpu-next + 高质量缩放（lanczos 系）在高码率/4K 上很吃 GPU，掉帧由此而来。
+    这里换经典 gpu 后端 + 双线性缩放 + 允许丢帧，把开销压到最低，观感尽量贴近 EXO。"""
+    L = chr(10)
+    p = jp('app/src/main/java/com/github/tvbox/osc/player/MpvKernelPlayer.java')
+    t = read_text(p)
+    if 'tk：U164 流畅优先' in t:
+        log('   = MPV 性能参数已存在（幂等跳过）')
+        return
+    a = '            opt("vo", mForceGpuVo ? "gpu" : "gpu-next");   // tk：降级后固定 gpu'
+    if t.count(a) != 1:
+        fail('MPV 性能锚点丢失：vo', 'apply_mpv_perf')
+    t = t.replace(a, '            opt("vo", "gpu");   // tk：U164 流畅优先 —— gpu 后端比 gpu-next 稳、开销低', 1)
+
+    b = '            opt("gpu-context", "android");'
+    if t.count(b) != 1:
+        fail('MPV 性能锚点丢失：gpu-context', 'apply_mpv_perf')
+    t = t.replace(b, b + L
+        + '            // tk：U164 流畅优先 —— 缩放到双线性、关降采样修正、允许丢帧保时间轴。' + L
+        + '            //     默认的 lanczos 系缩放是电视盒子上掉帧的主因；丢帧比卡顿观感好。' + L
+        + '            opt("scale", "bilinear");' + L
+        + '            opt("cscale", "bilinear");' + L
+        + '            opt("correct-downscaling", "no");' + L
+        + '            opt("framedrop", "vo");' + L
+        + '            opt("vd-lavc-dr", "yes");', 1)
+    write_text(p, t)
+    log('   + MPV 流畅度：gpu 后端 + 双线性缩放 + 允许丢帧')
+
+
+def apply_mpv_pause_scale_redraw():
+    """U165：暂停状态下切画面比例，MPV 画面位置/大小不对（偏左、偏小），一播放就正常。
+    原因：切比例改的是 View 尺寸 → TextureView 跟着变大小 → 我们只把新尺寸告诉 mpv
+    （android-surface-size），但 mpv 在 pause 状态下不重新合成，画面还按旧区域画着，
+    表现就是画面跑到一边、右边一大片黑。
+    修法：尺寸变化且当前没在播时，发一次 frame-step 逼它渲染一帧 —— 只前进 1 帧（约 1/25 秒），
+    肉眼看不出来，但渲染区域会立刻按新尺寸重排。"""
+    L = chr(10)
+    p = jp('app/src/main/java/com/github/tvbox/osc/player/MpvKernelPlayer.java')
+    t = read_text(p)
+    if 'U165' in t:
+        log('   = 暂停切比例重绘已存在（幂等跳过）')
+        return
+    a = ('    public void tkSetSurfaceSize(int w, int h) {' + L
+         + '        try {' + L
+         + '            if (mInited && w > 0 && h > 0) MPVLib.setPropertyString("android-surface-size", w + "x" + h);' + L
+         + '        } catch (Throwable ignored) {' + L
+         + '        }' + L
+         + '    }')
+    if t.count(a) != 1:
+        fail('暂停重绘锚点丢失：tkSetSurfaceSize', 'apply_mpv_pause_scale_redraw')
+    new = ('    public void tkSetSurfaceSize(int w, int h) {' + L
+           + '        try {' + L
+           + '            if (mInited && w > 0 && h > 0) {' + L
+           + '                MPVLib.setPropertyString("android-surface-size", w + "x" + h);' + L
+           + '                // tk：U165 暂停时改尺寸，mpv 不会重新合成，画面停在旧区域（偏左/偏小）；' + L
+           + '                //     发一次 frame-step 逼它渲染一帧（前进 1 帧，肉眼不可见），立即按新尺寸重排' + L
+           + '                if (!isPlaying()) {' + L
+           + '                    MPVLib.command(new String[]{"frame-step"});' + L
+           + '                }' + L
+           + '            }' + L
+           + '        } catch (Throwable ignored) {' + L
+           + '        }' + L
+           + '    }')
+    t = t.replace(a, new, 1)
+    write_text(p, t)
+    log('   + 暂停切比例：尺寸一变就强制重绘一帧')
+
+
+def apply_rotate_btn_unify():
+    """U166：同一个视频，手动 EXO 有「旋屏」按钮，自动/MPV 却没有。
+    根因：按钮显隐要先判「是不是短视频（<12 分钟）」，而时长还没上报时 duration = 0，
+    条件为 false → 按钮直接藏掉。MPV 上报 duration 比 EXO 晚，于是自动模式就少一个按钮。
+    修法：时长未知（<=0）一律按短视频处理，按钮先出来；时长真到了再按原规则走。
+    这样竖屏 / 短视频在哪个内核下都能看到旋屏键，横屏长片仍然不显示（保持上游意图）。"""
+    L = chr(10)
+    p = jp('app/src/main/java/com/github/tvbox/osc/player/controller/VodController.java')
+    t = read_text(p)
+    if 'U166' in t:
+        log('   = 旋屏按钮统一已存在（幂等跳过）')
+        return
+    a = '            boolean shortVideo = duration > 0 && duration < 12 * 60 * 1000L;'
+    if t.count(a) != 1:
+        fail('旋屏按钮锚点丢失', 'apply_rotate_btn_unify')
+    t = t.replace(a, '            // tk：U166 duration 未上报（=0）时也按短视频处理，否则 MPV 起播阶段按钮直接消失，' + L
+                     + '            //     同一个视频在 EXO 有、在自动/MPV 没有' + L
+                     + '            boolean shortVideo = duration < 12 * 60 * 1000L;', 1)
+    write_text(p, t)
+    log('   + 旋屏按钮：时长未知时不再隐藏，EXO / MPV 一致')
+
+
+def apply_render_surface():
+    """U167：EXO 画面发虚、MPV 不如 EXO 流畅 —— 同一个根因：走的是 TextureView。
+    TextureView 要把解码结果先拷进纹理、再由 GPU 合成一遍，放大时只剩一次低质量采样，
+    所以 1920×804 的片在 3200 宽的屏上看着发软；多出来的这一层拷贝也吃性能。
+    改成 SurfaceView 后两个内核都直出：EXO 硬解帧直接进 surface，MPV 的 mediacodec 零拷贝，
+    画面锐、开销低。亮度不受影响 —— window.screenBrightness 是窗口级属性，对 SurfaceView 同样生效；
+    手势也不受影响 —— 触摸由外层 VideoView 处理，SurfaceView 不消费事件。
+    比例仍然由 View 层 MeasureHelper 算（两个内核同一套），不会再出现「画面偏上」。"""
+    p = jp('app/src/main/java/com/github/tvbox/osc/util/PlayerHelper.java')
+    t = read_text(p)
+    old = '        renderType = 0;   // tk：U158 渲染层统一 TextureView（EXO/MPV 同一套视图，手势/亮度/比例一致）'
+    new = ('        renderType = 1;   // tk：U167 渲染层统一 SurfaceView（硬解直出：画面更锐、开销更低；'
+           '亮度/手势/比例仍与 EXO 一致）')
+    if old in t:
+        t = t.replace(old, new, 1)
+        write_text(p, t)
+        log('   + 渲染层：TextureView → SurfaceView（两个内核都直出）')
+    elif new in t:
+        log('   = 渲染层已是 SurfaceView（幂等跳过）')
+    else:
+        fail('渲染层锚点丢失：renderType', 'apply_render_surface')
+
+
+def apply_edge_gesture():
+    """U167：播放页边缘侧滑（返回）偶尔不灵。
+    边缘原本留了 40dp 不响应亮度/音量手势，但手指从边缘往里滑时起点常在 40dp 之外，
+    事件被亮度手势吃掉，感觉像「侧滑没反应」。把边缘让位区放到 56dp，侧滑更容易交回系统。"""
+    p = jp('player/src/main/java/xyz/doikki/videoplayer/util/PlayerUtils.java')
+    t = read_text(p)
+    old = '        int edgeSize = dp2px(context, 40);'
+    new = '        int edgeSize = dp2px(context, 56);   // tk：U167 边缘让位区 40 → 56dp，侧滑返回更好使'
+    if old in t:
+        t = t.replace(old, new, 1)
+        write_text(p, t)
+        log('   + 边缘手势：让位区 40 → 56dp')
+    elif new in t:
+        log('   = 边缘让位区已是 56dp（幂等跳过）')
+    else:
+        fail('边缘手势锚点丢失：isEdge', 'apply_edge_gesture')
+
+
+def apply_sysbar_grace():
+    """U167：侧滑退出「像死机」的真凶在这里。
+    BaseActivity.initSystemUiListener 里，只要系统栏一露头（用户从边缘滑、想调出导航条返回），
+    300 毫秒后就被强制藏回去 —— 用户看到的就是「滑一下、闪一下、什么都没了、屏幕像冻住」。
+    Android 11 以上系统手势本身会先让导航条半透明浮现 1~2 秒，我们 300ms 的回收跟它抢，
+    手势还没滑到位栏就没了，手感就是彻底失灵。
+    把回收延迟放到 2.5 秒：滑出来的导航条能稳住，用户看清、滑到位、正常退出；2.5 秒后自己藏回去，
+    播放画面依旧干净。只在「用户主动唤出系统栏」时才有这 2.5 秒。"""
+    L = chr(10)
+    p = jp('app/src/main/java/com/github/tvbox/osc/base/BaseActivity.java')
+    t = read_text(p)
+    old = ('                        decorView.removeCallbacks(hideSysBarRunnable);' + L +
+           '                        decorView.postDelayed(hideSysBarRunnable, 300);')
+    new = ('                        decorView.removeCallbacks(hideSysBarRunnable);' + L +
+           '                        // tk：U167 原 300ms 会把用户刚滑出的导航条立刻吞掉，手感像死机；' + L +
+           '                        //     放到 2.5s，给侧滑返回留出完成时间，之后照旧自动隐藏' + L +
+           '                        decorView.postDelayed(hideSysBarRunnable, 2500);')
+    if old in t:
+        t = t.replace(old, new, 1)
+        write_text(p, t)
+        log('   + 系统栏回收延迟：300ms -> 2500ms（侧滑有反馈）')
+    elif 'decorView.postDelayed(hideSysBarRunnable, 2500);' in t:
+        log('   = 系统栏回收已是 2500ms（幂等跳过）')
+    else:
+        fail('系统栏回收锚点丢失：postDelayed 300', 'apply_sysbar_grace')
+
+
+def apply_buffer_policy():
+    """U168：右上角一直跑 1~2M、画面还是卡 —— 两个问题叠在一起。
+    一是「等不及」：mpv 原来 cache-pause=no，点了立刻出画面，但缓存还没攒够，
+       后面一路都在「播一点、等一点」，观感就是持续卡。
+    二是「太贪心」：缓存上限 64MB / 20 秒，慢源上为了填这个坑会一直拉，
+       播放要用的那几秒反而排不上队，一直显示在下载却不见流畅。
+    改法：点到 2 秒缓冲就播（cache-pause=yes + cache-pause-wait=2，起播几乎不变慢），
+    缓存上限压到 20MB / 10 秒，读够就停，网络留给正在播的那一段。
+    EXO 侧同理：起播门槛 20s→10s，缓存上限 50s→30s，卡了之后 5s 才能恢复→3s 就恢复。"""
+    L = chr(10)
+
+    # ---------- 1. MPV 点播缓冲 ----------
+    p = jp('app/src/main/java/com/github/tvbox/osc/player/MpvKernelPlayer.java')
+    t = read_text(p)
+    old = ('                opt("cache", "yes");' + L +
+           '                opt("cache-pause", "no");        // tk：不等缓冲，点了就出画面' + L +
+           '                opt("demuxer-readahead-secs", "8");' + L +
+           '                opt("cache-secs", "20");' + L +
+           '                opt("demuxer-max-bytes", "67108864");' + L +
+           '                opt("demuxer-max-back-bytes", "33554432");')
+    new = ('                opt("cache", "yes");' + L +
+           '                // tk：U168 原来是 cache-pause=no（点了就播），缓存没攒够导致一路追不上、持续卡；' + L +
+           '                //     改成等 2 秒就开始，起播几乎不变慢，播起来却不再一顿一顿' + L +
+           '                opt("cache-pause", "yes");' + L +
+           '                opt("cache-pause-wait", "2");' + L +
+           '                opt("demuxer-readahead-secs", "4");' + L +
+           '                opt("cache-secs", "10");' + L +
+           '                opt("demuxer-max-bytes", "20971520");       // 20MB：读够就停，不再为填 64MB 一直拉' + L +
+           '                opt("demuxer-max-back-bytes", "8388608");   // 8MB 回看缓冲')
+    if old in t:
+        t = t.replace(old, new, 1)
+        write_text(p, t)
+        log('   + MPV 缓冲：等 2s 开播 / 缓存 20MB·10s（不再一直拉满又不流畅）')
+    elif 'opt("cache-pause-wait", "2");' in t:
+        log('   = MPV 缓冲策略已是新版（幂等跳过）')
+    else:
+        fail('MPV 缓冲锚点丢失：cache-pause 块', 'apply_buffer_policy')
+
+    # ---------- 1b. 软解/重建那条路径也走同一套缓冲（否则切软解后参数又回到旧值） ----------
+    t = read_text(p)
+    old3 = ('            opt("cache", "yes");' + L +
+            '            opt("cache-pause", "no");' + L +
+            '            opt("demuxer-readahead-secs", "8");' + L +
+            '            opt("network-timeout", "15");')
+    new3 = ('            opt("cache", "yes");' + L +
+            '            opt("cache-pause", "yes");' + L +
+            '            opt("cache-pause-wait", "2");' + L +
+            '            opt("demuxer-readahead-secs", "4");' + L +
+            '            opt("cache-secs", "10");' + L +
+            '            opt("demuxer-max-bytes", "20971520");' + L +
+            '            opt("demuxer-max-back-bytes", "8388608");' + L +
+            '            opt("network-timeout", "15");')
+    if old3 in t:
+        t = t.replace(old3, new3, 1)
+        write_text(p, t)
+        log('   + 软解/重建路径：缓冲参数同步')
+    elif 'opt("cache-pause-wait", "2");' in t and t.count('opt("cache-pause", "yes");') >= 2:
+        log('   = 软解/重建路径缓冲已同步（幂等跳过）')
+    else:
+        fail('MPV 软解缓冲锚点丢失', 'apply_buffer_policy')
+
+    # EXO 侧缓冲统一由 apply_buffer_deep 设置（本步骤只管 MPV）
+
+
+def apply_netspeed_uid():
+    """U169：播放页右上角那个速度是假数据，先把尺子校准。
+    原文：nowTotalRxBytes = getUidRxBytes(uid) == UNSUPPORTED ? 0 : getTotalRxBytes()
+    —— 判的是「本应用」，取的却是「整台手机」的接收总量（TrafficStats.getTotalRxBytes）。
+    所以 EXO 下显示的根本不是播放器在下载，而是全机流量：后台微信、系统更新、别的 App
+    下一个东西，这个数就跟着涨，用户看到「一直 1-2M」却以为播放器在吃带宽。
+    另外采样间隔没下限：两次调用只隔几十毫秒时，拿这点流量放大到「每秒」，数字会虚高几倍。
+    改成：只统计本应用 UID 的流量 + 采样间隔不足 300ms 就沿用上次值。"""
+    L = chr(10)
+    p = jp('player/src/main/java/xyz/doikki/videoplayer/util/PlayerUtils.java')
+    t = read_text(p)
+
+    # 1) 采样字段：补一个上次速度
+    a1 = '    private static long lastTimeStamp;'
+    if 'private static long lastSpeed;' not in t:
+        if a1 not in t:
+            fail('网速采样字段锚点丢失', 'apply_netspeed_uid')
+        t = t.replace(a1, a1 + L + '    private static long lastSpeed;   // tk：U169 上次速度，采样过密时沿用', 1)
+
+    # 2) 统计口径：全机 → 本应用
+    a2 = ('        long nowTotalRxBytes = TrafficStats.getUidRxBytes(context.getApplicationInfo().uid) '
+          '== TrafficStats.UNSUPPORTED ? 0 : (TrafficStats.getTotalRxBytes());//转为KB')
+    b2 = ('        // tk：U169 原来取值用的是 getTotalRxBytes（整台手机），判空却用 UID；' + L +
+          '        //     改成只统计本应用，否则后台别的 App 下载也算进播放器的「网速」' + L +
+          '        long nowTotalRxBytes = TrafficStats.getUidRxBytes(context.getApplicationInfo().uid);' + L +
+          '        if (nowTotalRxBytes == TrafficStats.UNSUPPORTED) {' + L +
+          '            return 0;' + L +
+          '        }')
+    if a2 in t:
+        t = t.replace(a2, b2, 1)
+    elif '改成只统计本应用' not in t:
+        fail('网速统计锚点丢失', 'apply_netspeed_uid')
+
+    # 3) 采样间隔下限
+    a3 = ('        if (calculationTime == 0) {' + L +
+          '            return calculationTime;' + L +
+          '        }')
+    b3 = ('        // tk：U169 采样太密会把几十毫秒的流量放大成「每秒」，数字虚高；300ms 内沿用上次' + L +
+          '        if (calculationTime < 300) {' + L +
+          '            return lastSpeed;' + L +
+          '        }')
+    if a3 in t:
+        t = t.replace(a3, b3, 1)
+    elif 'calculationTime < 300' not in t:
+        fail('网速采样间隔锚点丢失', 'apply_netspeed_uid')
+
+    # 4) 记住本次结果
+    a4 = ('        lastTotalRxBytes = nowTotalRxBytes;' + L +
+          '        return speed;')
+    b4 = ('        lastTotalRxBytes = nowTotalRxBytes;' + L +
+          '        lastSpeed = speed;' + L +
+          '        return speed;')
+    if a4 in t:
+        t = t.replace(a4, b4, 1)
+    elif 'lastSpeed = speed;' not in t:
+        fail('网速结果回写锚点丢失', 'apply_netspeed_uid')
+
+    write_text(p, t)
+    log('   + 网速口径：全机流量 → 本应用 UID；采样 <300ms 沿用上次值')
+
+
+def apply_live_video_view():
+    """U161：直播页一直用的是原生 VideoView，点播页才是 MyVideoView —— 两页控件不同款，
+    手势、截图、亮度/比例的补丁在直播页就摸不到同一个对象。这里把直播页也换成 MyVideoView，
+    直播和点播从此是同一套播放视图、同一套控制层、同一套比例计算。"""
+    p = jp('app/src/main/res/layout/activity_live_play.xml')
+    t = read_text(p)
+    if 'com.github.tvbox.osc.player.MyVideoView' in t:
+        log('  = 直播页已是 MyVideoView（幂等跳过）')
+        return
+    a = '<xyz.doikki.videoplayer.player.VideoView'
+    if t.count(a) != 1:
+        fail('直播页 VideoView 锚点丢失', 'apply_live_video_view')
+    t = t.replace(a, '<com.github.tvbox.osc.player.MyVideoView', 1)
+    write_text(p, t)
+    log('直播页：VideoView → MyVideoView（与点播同款）')
+
+
+def apply_kernel_label():
+    """U160：底栏内核菜单那一行只写内核名，不写「MPV内核」这种多余字。"""
+    p = jp('app/src/main/java/com/github/tvbox/osc/util/PlayerHelper.java')
+    t = read_text(p)
+    if 'playersInfo.put(3, "MPV内核");' not in t:
+        log('  = 内核名已是纯 MPV（幂等跳过）')
+        return
+    t = t.replace('playersInfo.put(3, "MPV内核");', 'playersInfo.put(3, "MPV");   // tk：底栏只显示内核名，不带「内核」二字', 1)
+    write_text(p, t)
+    log('PlayerHelper：内核菜单第 3 项显示「MPV」')
+
+
+def apply_intro_slot_sync():
+    """U155：底栏「片头/片尾」四个汉字消失、只剩 00:00。
+    根因：STATE_PREPARED 时调 hideLiveAboutBtn()，MPV 那一刻 getDuration() 还是 0，
+    于是把汉字按钮 GONE 了，但同一容器里的 tk_slot_*（00:00）没跟着藏 → 只剩时间槽。
+    修法：槽和汉字必须同生同死；并且 MPV 的时长稍后才到，1.5 秒后复查一次自动恢复。"""
+    L = chr(10)
+    vc = jp('app/src/main/java/com/github/tvbox/osc/player/controller/VodController.java')
+    t = read_text(vc)
+    if 'tk：槽跟汉字同生同死' in t:
+        log('   = 片头片尾显隐已同步（幂等跳过）')
+        return
+
+    a = ('    private void hideLiveAboutBtn() {' + L
+         + '        if (mControlWrapper != null && mControlWrapper.getDuration() == 0) {' + L
+         + '            mPlayerSpeedBtn.setVisibility(GONE);' + L
+         + '            mPlayerTimeStartEndText.setVisibility(GONE);' + L
+         + '            mPlayerTimeStartBtn.setVisibility(GONE);' + L
+         + '            mPlayerTimeSkipBtn.setVisibility(GONE);' + L
+         + '            mPlayerTimeResetBtn.setVisibility(GONE);' + L
+         + '        } else {' + L
+         + '            mPlayerSpeedBtn.setVisibility(View.VISIBLE);' + L
+         + '            mPlayerTimeStartEndText.setVisibility(GONE);' + L
+         + '            mPlayerTimeStartBtn.setVisibility(View.VISIBLE);' + L
+         + '            mPlayerTimeSkipBtn.setVisibility(View.VISIBLE);' + L
+         + '            mPlayerTimeResetBtn.setVisibility(View.VISIBLE);' + L
+         + '        }' + L
+         + '    }')
+    if t.count(a) != 1:
+        fail('片头片尾锚点丢失：hideLiveAboutBtn', 'apply_intro_slot_sync')
+
+    new = ('    private boolean tkNoDurRetried = false;   // tk：MPV 准备时时长还没到，只复查一次' + L
+           + L
+           + '    private void hideLiveAboutBtn() {' + L
+           + '        boolean noDuration = (mControlWrapper != null && mControlWrapper.getDuration() == 0);' + L
+           + '        if (noDuration) {' + L
+           + '            mPlayerSpeedBtn.setVisibility(GONE);' + L
+           + '            mPlayerTimeStartEndText.setVisibility(GONE);' + L
+           + '            mPlayerTimeStartBtn.setVisibility(GONE);' + L
+           + '            mPlayerTimeSkipBtn.setVisibility(GONE);' + L
+           + '            mPlayerTimeResetBtn.setVisibility(GONE);' + L
+           + '            tkSetSlotVisible(R.id.tk_slot_start, false);   // tk：槽跟汉字同生同死，否则只剩 00:00' + L
+           + '            tkSetSlotVisible(R.id.tk_slot_end, false);' + L
+           + '            // tk：MPV 在 STATE_PREPARED 时时长常常还是 0，稍后复查一次自动恢复汉字' + L
+           + '            if (!tkNoDurRetried && myHandle != null) {' + L
+           + '                tkNoDurRetried = true;' + L
+           + '                myHandle.postDelayed(new Runnable() {' + L
+           + '                    @Override' + L
+           + '                    public void run() {' + L
+           + '                        tkNoDurRetried = false;' + L
+           + '                        hideLiveAboutBtn();' + L
+           + '                    }' + L
+           + '                }, 1500);' + L
+           + '            }' + L
+           + '        } else {' + L
+           + '            mPlayerSpeedBtn.setVisibility(View.VISIBLE);' + L
+           + '            mPlayerTimeStartEndText.setVisibility(GONE);' + L
+           + '            mPlayerTimeStartBtn.setVisibility(View.VISIBLE);' + L
+           + '            mPlayerTimeSkipBtn.setVisibility(View.VISIBLE);' + L
+           + '            mPlayerTimeResetBtn.setVisibility(View.VISIBLE);' + L
+           + '            tkSetSlotVisible(R.id.tk_slot_start, true);' + L
+           + '            tkSetSlotVisible(R.id.tk_slot_end, true);' + L
+           + '        }' + L
+           + '    }')
+    t = t.replace(a, new, 1)
+    write_text(vc, t)
+    log('   + 片头片尾：汉字与 00:00 同生同死，MPV 时长晚到会 1.5s 后自动恢复')
+
+
+def apply_render_auto_label():
+    """U151：设置页「渲染方式」不再让人二选一——固定显示「自动」，
+    点一下只弹提示说明：EXO 用 TextureView、MPV 用 SurfaceView，由内核自动决定。"""
+    L = chr(10)
+    ms = jp('app/src/main/java/com/github/tvbox/osc/ui/fragment/ModelSettingFragment.java')
+    t = read_text(ms)
+    if 'tk：渲染方式跟随内核' in t:
+        log('   = 设置页渲染项已是「自动」（幂等跳过）')
+        return
+
+    a = '        tvRender.setText(PlayerHelper.getRenderName(Hawk.get(HawkConfig.PLAY_RENDER, 0)));'
+    if t.count(a) != 1:
+        fail('渲染设置锚点丢失：文案', 'apply_render_auto_label')
+    t = t.replace(a, '        tvRender.setText("自动");   // tk：渲染方式跟随内核，不需要用户选', 1)
+
+    s2 = t.find('        findViewById(R.id.llRender).setOnClickListener(new View.OnClickListener() {')
+    e2 = t.find('        findViewById(R.id.llHomeRec).setOnClickListener', s2)
+    if s2 < 0 or e2 <= s2:
+        fail('渲染设置锚点丢失：点击', 'apply_render_auto_label')
+    blk = ('        findViewById(R.id.llRender).setOnClickListener(new View.OnClickListener() {' + L
+           + '            @Override' + L
+           + '            public void onClick(View v) {' + L
+           + '                FastClickCheckUtil.check(v);' + L
+           + '                // tk：渲染方式由内核自动决定，这里只解释，不再让用户二选一' + L
+           + '                android.widget.Toast.makeText(mActivity, "渲染方式跟随内核：EXO 用 TextureView，MPV 用 SurfaceView", android.widget.Toast.LENGTH_LONG).show();' + L
+           + '            }' + L
+           + '        });' + L)
+    t = t[:s2] + blk + t[e2:]
+    write_text(ms, t)
+    log('   + 设置页「渲染方式」：显示自动，点一下只解释，不用再选')
+
+
 def apply_version_code():
-    """versionCode 改成 UTC 日期数字（YYYYMMDD）。同日重复跑幂等。"""
+    """versionCode 改成 UTC 日期数字（YYYYMMDD），versionName 带上补丁号（同日重复跑幂等）。"""
     g = jp('app/build.gradle')
     t = read_text(g)
     vc = time.strftime('%Y%m%d', time.gmtime())
     m = re.search(r'versionCode\s+(\d+)', t)
     if not m:
         fail('build.gradle 里找不到 versionCode', 'apply_version_code')
-    if m.group(1) == vc:
-        log('versionCode 已是 %s（同日幂等），跳过' % vc)
+    changed = []
+    # tkU224：versionName 带补丁号 —— 装完在「关于」里一眼看出是哪版，多会话并行时不至于搞混
+    try:
+        tag = VER.split('-')[-1]
+        full = '1.0.0-' + tag
+        m2 = re.search(r"versionName\s+'([^']*)'", t)
+        if tag and m2 and m2.group(1) != full:
+            t = t.replace(m2.group(0), "versionName '%s'" % full, 1)
+            changed.append('versionName %s → %s' % (m2.group(1), full))
+    except Exception:
+        pass
+    if m.group(1) != vc:
+        t = t.replace(m.group(0), 'versionCode %s' % vc, 1)
+        changed.append('versionCode %s → %s' % (m.group(1), vc))
+    if not changed:
+        log('versionCode/versionName 已是 %s / 1.0.0-%s（同日幂等），跳过' % (vc, VER.split('-')[-1]))
         return
-    t = t.replace(m.group(0), 'versionCode %s' % vc, 1)
     write_text(g, t)
-    log('versionCode %s → %s（versionName 仍由 workflow 写成构建时间）' % (m.group(1), vc))
+    log(' · '.join(changed))
 
 
 def apply_about_version():
@@ -8233,98 +9893,11 @@ def apply_fast_start_play():
 
 
 def apply_runtime_hardening():
-    """两处运行时加固（U120）：
-    1) 订阅/直播配置解析失败时带上真实原因（异常类型 + 前 60 字），
-       不再只给一句「配置解析失败」，方便一眼判断是返回了网页、空内容还是 JSON 坏了；
-    2) 播放控制栏离开窗口时清空延迟任务队列（自动隐藏/长按/双击共 20 余处 postDelayed），
-       避免退出播放页后回调打到已销毁的视图。"""
+    """播放控制栏的运行时加固（U120，U171 起只管这一件）：
+    控制栏离开窗口时清空延迟任务队列（自动隐藏/长按/双击共 20 余处 postDelayed），
+    避免退出播放页后回调打到已销毁的视图。
+    订阅加载已按要求交回上游，这里不再对 ApiConfig 做任何改动。"""
     L = chr(10)
-
-    # ---- 1) 配置解析失败：把原因带进提示 ----
-    ac = jp('app/src/main/java/com/github/tvbox/osc/api/ApiConfig.java')
-    a = read_text(ac)
-    if 'tkCfgWhy' not in a:
-        old = '                    callback.error("配置解析失败");'
-        if a.count(old) != 1:
-            fail('配置失败提示锚点丢失（找到 %d 处）' % a.count(old), 'apply_runtime_hardening')
-        new = ('                    /* tkCfgWhy：带上真实原因，别再只报「配置解析失败」 */' + L +
-               '                    String tkWhy = th.getMessage();' + L +
-               '                    callback.error("配置解析失败：" + th.getClass().getSimpleName()' + L +
-               '                            + (tkWhy == null ? "" : (" " + (tkWhy.length() > 60 ? tkWhy.substring(0, 60) : tkWhy))));')
-        write_text(ac, a.replace(old, new, 1))
-        log('配置解析失败：提示里带上了异常类型与原因')
-    else:
-        log('  = 配置失败原因提示已存在，跳过')
-
-    # ---- 3) 配置内容体检：源返回网页/错误页/空内容时，自动回退上次成功的缓存 ----
-    a2 = read_text(ac)
-    if 'tkConfigOk' not in a2:
-        helper = ('    /** tkConfigOk：拿回来的东西是不是一份配置。网页、错误页、空内容、被截断的 JSON 都不算。 */' + L +
-                  '    private static boolean tkConfigOk(String body) {' + L +
-                  '        if (body == null) return false;' + L +
-                  '        String s = body.trim();' + L +
-                  '        if (s.length() < 2) return false;' + L +
-                  "        return s.charAt(0) == '{' && s.charAt(s.length() - 1) == '}';" + L +
-                  '    }' + L + L)
-        anchor_h = '    private interface ConfigFetchCallback {'
-        if a2.count(anchor_h) != 1:
-            fail('配置体检 helper 锚点丢失', 'apply_runtime_hardening')
-        a2 = a2.replace(anchor_h, helper + anchor_h, 1)
-
-        # 点播配置
-        old1 = ('            public void success(String json) {' + L +
-                '                try {' + L +
-                '//                            LOG.longI("echo-ConfigJson", json);')
-        if a2.count(old1) != 1:
-            fail('点播配置 success 锚点丢失', 'apply_runtime_hardening')
-        new1 = ('            public void success(String json) {' + L +
-                '                try {' + L +
-                '                    // tkBadConfig：源返回的不是配置（网页/错误页/空内容）→ 优先用上次成功的缓存，不白屏' + L +
-                '                    if (!tkConfigOk(json)) {' + L +
-                '                        if (cache.exists()) {' + L +
-                '                            try {' + L +
-                '                                String tkCached = readConfigFile(cache);' + L +
-                '                                clearApiLinesIfUnmatched(apiUrl);' + L +
-                '                                parseJson(apiUrl, tkCached);' + L +
-                '                                callback.success();' + L +
-                '                                return;' + L +
-                '                            } catch (Throwable ignored) {}' + L +
-                '                        }' + L +
-                '                        callback.error("源返回的不是配置（网页/错误页/空内容），订阅地址可能失效");' + L +
-                '                        return;' + L +
-                '                    }' + L +
-                '//                            LOG.longI("echo-ConfigJson", json);')
-        a2 = a2.replace(old1, new1, 1)
-
-        # 直播配置
-        old2 = ('            public void success(String json) {' + L +
-                '                try {' + L +
-                '                    parseLiveConfigContent(liveApiUrl, json);')
-        if a2.count(old2) != 1:
-            fail('直播配置 success 锚点丢失', 'apply_runtime_hardening')
-        new2 = ('            public void success(String json) {' + L +
-                '                try {' + L +
-                '                    // tkBadLive：直播配置同样先体检，坏了就用上次缓存' + L +
-                '                    if (!tkConfigOk(json)) {' + L +
-                '                        if (live_cache.exists()) {' + L +
-                '                            try {' + L +
-                '                                parseLiveConfigContent(liveApiUrl, live_cache);' + L +
-                '                                if (hasLiveConfigResult()) {' + L +
-                '                                    loadedLiveConfigUrl = liveApiUrl;' + L +
-                '                                    callback.success();' + L +
-                '                                    return;' + L +
-                '                                }' + L +
-                '                            } catch (Throwable ignored) {}' + L +
-                '                        }' + L +
-                '                        callback.error("直播源返回的不是配置（网页/错误页/空内容）");' + L +
-                '                        return;' + L +
-                '                    }' + L +
-                '                    parseLiveConfigContent(liveApiUrl, json);')
-        a2 = a2.replace(old2, new2, 1)
-        write_text(ac, a2)
-        log('配置体检：内容不是 JSON 时自动回退上次缓存（点播 + 直播）')
-    else:
-        log('  = 配置体检已存在，跳过')
 
     # ---- 2) 控制栏退出时清空延迟任务 ----
     vc = jp(VOD)
@@ -8381,6 +9954,158 @@ def apply_ad_default_off():
             with open(ab, 'w', encoding='utf-8') as f:
                 f.write(t.replace(old, new, 1))
             log('去广告：AdBlocker 异常兜底同步改为「关」')
+
+
+def apply_ad_polish():
+    """U172 起、U174 修正：去广告开关「打开之后」的四项优化。开关默认仍是关，一条都不改默认值。
+
+    1) 按文字摘浮层的脚本会卡网页：原来遍历 body * 时逐个读 el.innerText，
+       读 innerText 会强制浏览器做一次布局计算，上千个节点就是上千次重排，
+       解析页要卡 1~3 秒。改成读 textContent（只取文本、不触发布局），并给遍历上限 1500。
+    2) AdBlocker.isEmpty() 只看域名列表，四类规则有也只算「没规则」-> 改成五类一起判空。
+       配套的内置域名那段（loadDefaultConfig）原判据是「AD_HOSTS 为空」：
+       开关关着时照装（算预装）、开关开着反而一条不装，白白少拦 55 个域名。
+       U174 起改成「无条件预装 + 逐条去重」，开关一开立刻生效、不用重启。
+    3) 内置表里混了两个公共静态资源 CDN：cdn.bootcss.com、ae01.alicdn.com。
+       按域名整段拦，等于把用了这两个 CDN 的解析页封面图一起弄成空白。
+       域名表、URL 关键字、img 选择器三处一起摘掉。
+    4) loadedUrls 只增不减：一个解析页能刷进几千条 URL，全程累积到页面销毁才释放。
+       改成 LinkedHashMap + removeEldestEntry，超过 2000 条自动丢最旧的。
+    """
+    L = chr(10)
+
+    # ---------- 1. 按文字摘浮层：不要再读 innerText ----------
+    p = jp('app/src/main/java/com/github/tvbox/osc/util/AdBlocker.java')
+    t = read_text(p)
+    old1 = (r'''        sb.append("];var all=document.querySelectorAll('body *');");''' + L +
+            r'''        sb.append("for(var i=0;i<all.length;i++){var el=all[i];if(!el||!el.parentNode)continue;");''' + L +
+            r'''        sb.append("var t=(el.innerText||el.textContent||'').replace(/\\s+/g,'');if(t.length===0||t.length>40)continue;");''')
+    new1 = (r'''        sb.append("];var all=document.querySelectorAll('body *');var TK_LIM=1500;");''' + L +
+            r'''        sb.append("for(var i=0;i<all.length&&i<TK_LIM;i++){var el=all[i];if(!el||!el.parentNode)continue;");''' + L +
+            r'''        // tk：读 textContent 而不是 innerText —— innerText 每读一次都要重算布局，''' + L +
+            r'''        //     上千节点能把网页卡 1~3 秒；顺便限 1500 个节点，超出的不再扫''' + L +
+            r'''        sb.append("var t=(el.textContent||'').replace(/\\s+/g,'');if(t.length===0||t.length>40)continue;");''')
+    if old1 in t:
+        t = t.replace(old1, new1, 1)
+        write_text(p, t)
+        log('   + 浮层摘除脚本：innerText → textContent，遍历上限 1500 节点')
+    elif 'var TK_LIM=1500;' in t:
+        log('   = 浮层摘除脚本已是新版（幂等跳过）')
+    else:
+        fail('浮层摘除脚本锚点丢失：body *', 'apply_ad_polish')
+
+    # ---------- 2. isEmpty 四类一起看 ----------
+    t = read_text(p)
+    old2 = ('    public static boolean isEmpty() {' + L +
+            '        return AD_HOSTS.isEmpty();' + L +
+            '    }')
+    new2 = ('    public static boolean isEmpty() {' + L +
+            '        // tk：四类规则一起看 —— 只有关键字/正则/选择器时也不算「没有规则」' + L +
+            '        return AD_HOSTS.isEmpty() && URL_KEYWORDS.isEmpty() && URL_REGEX.isEmpty()' + L +
+            '                && PAGE_SELECTORS.isEmpty() && PAGE_TEXT_KW.isEmpty();' + L +
+            '    }')
+    if old2 in t:
+        t = t.replace(old2, new2, 1)
+        write_text(p, t)
+        log('   + AdBlocker.isEmpty：域名/关键字/正则/选择器/浮层文案 五类一起判空')
+    elif 'URL_KEYWORDS.isEmpty() && URL_REGEX.isEmpty()' in t:
+        log('   = isEmpty 已是五类判空（幂等跳过）')
+    else:
+        fail('isEmpty 锚点丢失', 'apply_ad_polish')
+
+    # ---------- 2b. 内置域名：开关开着就合并、逐条去重（原来拿「域名为空」当判据） ----------
+    ac = jp('app/src/main/java/com/github/tvbox/osc/api/ApiConfig.java')
+    t = read_text(ac)
+    old3 = ('        // 广告地址' + L +
+            '        if(AdBlocker.isEmpty()){' + L +
+            '            //默认广告拦截' + L +
+            '            for (JsonElement host : defaultJson.getAsJsonArray("ads")) {' + L +
+            '                AdBlocker.addAdHost(host.getAsString());' + L +
+            '            }' + L +
+            '        }')
+    new3 = ('        // 广告地址' + L +
+            '        // tk：U174 内置域名「无条件预装 + 逐条去重」。' + L +
+            '        //     上游原来的判据是「AD_HOSTS 是否为空」：开关关着时这段会照装（那时拦截不生效，算预装），' + L +
+            '        //     开关开着反而因为 BuiltinAdRules 已经装好而一条都不装 —— 白白少拦 55 个域名。' + L +
+            '        //     改成不管开关都先装进去、重复的跳过：开关一开立刻生效，不用重启 App。' + L +
+            '        //默认广告拦截' + L +
+            '        for (JsonElement host : defaultJson.getAsJsonArray("ads")) {' + L +
+            '            String h = host.getAsString();' + L +
+            '            if (!AdBlocker.hasHost(h)) {' + L +
+            '                AdBlocker.addAdHost(h);' + L +
+            '            }' + L +
+            '        }')
+    if old3 in t:
+        t = t.replace(old3, new3, 1)
+        write_text(ac, t)
+        log('   + 内置域名：无条件预装 + 逐条去重（开关一开立刻生效，不再少拦 55 条）')
+    elif '// tk：U174 内置域名' in t:
+        log('   = 内置域名合并已是新版（幂等跳过）')
+    else:
+        fail('内置域名合并锚点丢失：广告地址段', 'apply_ad_polish')
+
+    # ---------- 3. 摘掉两个公共 CDN ----------
+    br = jp('app/src/main/java/com/github/tvbox/osc/util/BuiltinAdRules.java')
+    t = read_text(br)
+    cdns = ['        AdBlocker.addAdHost("ae01.alicdn.com");' + L,
+            '        AdBlocker.addUrlKeyword("ae01.alicdn.com");' + L,
+            '''        AdBlocker.addPageSelector("img[src*='ae01.alicdn']");''' + L]
+    hit = 0
+    for c in cdns:
+        if c in t:
+            t = t.replace(c, '', 1)
+            hit += 1
+    if hit:
+        write_text(br, t)
+        log('   + 内置规则：摘掉 ae01.alicdn.com 的域名/关键字/图片选择器 %d 处' % hit)
+    elif 'ae01.alicdn' not in t:
+        log('   = 内置规则已无 ae01.alicdn（幂等跳过）')
+    else:
+        fail('内置规则锚点丢失：ae01.alicdn', 'apply_ad_polish')
+
+    # cdn.bootcss.com / ae01.alicdn.com 还写死在 loadDefaultConfig 的 ads JSON 里
+    t = read_text(ac)
+    removed = 0
+    for dom in ['cdn.bootcss.com', 'ae01.alicdn.com']:
+        token = '\\"' + dom + '\\",'
+        if token in t:
+            t = t.replace(token, '', 1)
+            removed += 1
+    if removed:
+        write_text(ac, t)
+        log('   + 默认 ads 表：摘掉 %d 个公共 CDN（cdn.bootcss.com / ae01.alicdn.com）' % removed)
+    elif 'cdn.bootcss.com' not in t and 'ae01.alicdn.com' not in t:
+        log('   = 默认 ads 表已无公共 CDN（幂等跳过）')
+    else:
+        fail('默认 ads 表锚点丢失：cdn.bootcss.com', 'apply_ad_polish')
+
+    # ---------- 4. loadedUrls 加上限 ----------
+    pf = jp('app/src/main/java/com/github/tvbox/osc/ui/fragment/PlayFragment.java')
+    t = read_text(pf)
+    old5 = '    private final Map<String, Boolean> loadedUrls = new HashMap<>();'
+    new5 = ('    // webview' + L +
+            '    private XWalkView mXwalkWebView;' + L +
+            '    private WebView mSysWebView;' + L +
+            '    // tk：U172 URL 判定缓存加上限 —— 一个解析页能刷进几千条 URL，' + L +
+            '    //     原来只增不减、页面销毁才释放；改成超过 2000 条自动丢最旧的一条' + L +
+            '    private final Map<String, Boolean> loadedUrls = new LinkedHashMap<String, Boolean>(16, 0.75f, true) {' + L +
+            '        @Override' + L +
+            '        protected boolean removeEldestEntry(Map.Entry<String, Boolean> eldest) {' + L +
+            '            return size() > 2000;' + L +
+            '        }' + L +
+            '    };')
+    anchor5 = ('    // webview' + L +
+               '    private XWalkView mXwalkWebView;' + L +
+               '    private WebView mSysWebView;' + L +
+               old5)
+    if anchor5 in t:
+        t = t.replace(anchor5, new5, 1)
+        write_text(pf, t)
+        log('   + loadedUrls：HashMap → LinkedHashMap(2000 上限)，解析页 URL 缓存不再无限涨')
+    elif 'removeEldestEntry' in t:
+        log('   = loadedUrls 已加上限（幂等跳过）')
+    else:
+        fail('loadedUrls 锚点丢失：PlayFragment', 'apply_ad_polish')
 
 
 def apply_crash_guard():
@@ -8744,11 +10469,13 @@ def apply_more_dialog():
 
 
 def apply_buffer_deep():
-    """Exo 深缓冲档：20s/50s/1.5s/5s。
-    只放宽存量与卡顿恢复门槛，不动解码、不动比例、不动 IJK。用于速度波动大的源。"""
-    DEEP = '.setBufferDurationsMs(20_000, 50_000, 1_500, 5_000)'
+    """Exo 缓冲档（U168 重定）：起播 10s / 上限 30s / 起播水位 1.5s / 卡后恢复 3s。
+    原来的 20s/50s/5s 太贪心：慢源上为了攒够 50 秒会一直拉，播放要用的那几秒挤不进去，
+    表现为「右上角一直在下载、画面还卡」；卡了还要再等 5 秒才恢复。只调缓冲，不碰解码/比例/IJK。"""
+    DEEP = '.setBufferDurationsMs(10_000, 30_000, 1_500, 3_000)'
     BASE = '.setBufferDurationsMs(15_000, 30_000, 1_000, 3_000)'
-    olds = (BASE,
+    olds = ('.setBufferDurationsMs(20_000, 50_000, 1_500, 5_000)',
+            BASE,
             '.setBufferDurationsMs(8_000, 20_000, 500, 1_000)',
             '.setBufferDurationsMs(10_000, 25_000, 1_000, 1_500)')
     hit = 0
@@ -8786,6 +10513,1242 @@ def apply_buffer_deep():
         write_text(f2, t2)
         hit += 1
     log('Exo 深缓冲：%d 处改为 20s/50s/1.5s/5s' % hit)
+
+
+# ============================================================================
+# U216：接口源（type 0/1）首页空白 —— 全 APP 只有一个 DNS 策略没落实到 OkGo 那条链路
+#       现场：OkGo 用 CustomDns，lookup 里直接 return dnsOverHttps.lookup(…)，绕过 OkDns；
+#             U210 的 90s 缓存、U214/U215 的 IPv4 前置对它一条都没生效。
+#       处置：CustomDns 委托 OkDns + OkDns 加兜底 + 超时真正落地 + 首页失败协议降档重试
+# ============================================================================
+
+
+def apply_dns_single_policy():
+    """U216：一个 APP 只能有一套 DNS 策略。
+
+    数据流核对（U215 之后的真实情况）：
+      · 蜘蛛/jar/js 链路 → catvod.net.OkHttp.client() 用 OkDns  → IPv4 前置生效
+      · 接口源 type0/1、图片、豆瓣 → OkGo 用 OkGoHelper.CustomDns → **绕过 OkDns**
+    也就是「艾旦 | 蓝光」这种 type1 苹果CMS 站，首页走的恰好是唯一没被排序的那条路。
+    移动网络 IPv6 优先时，它是先撞坏 IPv6、等满 connectTimeout 才回落，用户看到的就是
+    转圈 → 空白首页（分类一条都不出，豆瓣热播却正常，因为豆瓣是另一批域名）。
+
+    两处改动：
+      ① CustomDns.lookup 改为委托 OkDns.dns()，全 APP 共用「IPv4 前置 + 90s 缓存」；
+      ② OkDns.lookup 的 DoH 调用加 try/catch —— DoH 关闭态（url 为空）时这个对象是坏的，
+         以前异常会直接冒出 lookup，把这个域名的所有请求判成解析失败。
+    """
+    L = chr(10)
+
+    # ① CustomDns → OkDns
+    p = jp('app/src/main/java/com/github/tvbox/osc/util/OkGoHelper.java')
+    t = read_text(p)
+    if 'tkU216dns' not in t:
+        a = ('            else {' + L +
+             '                Dns dns = dnsOverHttps != null ? dnsOverHttps : Dns.SYSTEM;' + L +
+             '                try {' + L +
+             '                    return dns.lookup(hostname);' + L +
+             '                } catch (Throwable e) {' + L +
+             '                    return Dns.SYSTEM.lookup(hostname);' + L +
+             '                }' + L +
+             '            }')
+        if t.count(a) != 1:
+            fail('CustomDns lookup 锚点未命中 %d' % t.count(a), p)
+        b = ('            else {' + L +
+             '                // tkU216dns：全 APP 统一走 OkDns（IPv4 前置 + 90s 缓存），' + L +
+             '                // 接口源 type0/1、封面图、豆瓣以前直连 DoH，排序被整段绕过' + L +
+             '                try {' + L +
+             '                    return com.github.catvod.net.OkHttp.dns().lookup(hostname);' + L +
+             '                } catch (Throwable e) {' + L +
+             '                    try {' + L +
+             '                        return Dns.SYSTEM.lookup(hostname);' + L +
+             '                    } catch (Throwable e2) {' + L +
+             '                        throw (e2 instanceof UnknownHostException) ? (UnknownHostException) e2 : new UnknownHostException(hostname);' + L +
+             '                    }' + L +
+             '                }' + L +
+             '            }')
+        t = t.replace(a, b, 1)
+        write_text(p, t)
+        log('  + CustomDns 委托 OkDns（接口源/图片也吃 IPv4 前置 + 缓存）')
+
+    # ② OkDns 的 DoH 调用加兜底
+    p = jp('app/src/main/java/com/github/catvod/net/OkDns.java')
+    t = read_text(p)
+    if 'tkU216dns' not in t:
+        a = ('        Dns dns = OkGoHelper.dnsOverHttps != null ? OkGoHelper.dnsOverHttps : Dns.SYSTEM;' + L +
+             '        List<InetAddress> tkRes = dns.lookup(tkTarget);')
+        if t.count(a) != 1:
+            fail('OkDns lookup 锚点未命中 %d' % t.count(a), p)
+        b = ('        Dns dns = OkGoHelper.dnsOverHttps != null ? OkGoHelper.dnsOverHttps : Dns.SYSTEM;' + L +
+             '        List<InetAddress> tkRes;   // tkU216dns：DoH 对象坏掉（关闭态 url 为空）时不能让异常冒到调用方' + L +
+             '        try {' + L +
+             '            tkRes = dns.lookup(tkTarget);' + L +
+             '        } catch (Throwable e) {' + L +
+             '            tkRes = Dns.SYSTEM.lookup(hostname);' + L +
+             '        }')
+        t = t.replace(a, b, 1)
+        write_text(p, t)
+        log('  + OkDns DoH 调用兜底（坏 DoH 不再让整个域名解析失败）')
+
+
+def apply_timeout_effective():
+    """U216：把连接超时真正落地。
+
+    现场：U214/U215 改的是 catvod.net.OkHttp.CONNECT_TIMEOUT，但 client() 的第一分支是
+        base = OkGoHelper.getDefaultClient(); if (base != null) return base.newBuilder()…
+    newBuilder() 继承 base 的 20s，那两版收紧的超时其实一次都没生效。
+    同时 OkGo（接口源走的客户端）本身 connectTimeout 就是 DEFAULT_MILLISECONDS = 20s。
+
+    处置：OkGoHelper 单独给连接 10s（读写保持 20s，慢源不受影响）；
+          catvod 的 base 分支显式写死 10s/30s，不再继承。
+    """
+    L = chr(10)
+    p = jp('app/src/main/java/com/github/tvbox/osc/util/OkGoHelper.java')
+    t = read_text(p)
+    if 'tkU216to' not in t:
+        a = '    public static final long DEFAULT_MILLISECONDS = 20000;      //默认的超时时间'
+        if t.count(a) != 1:
+            fail('DEFAULT_MILLISECONDS 锚点未命中 %d' % t.count(a), p)
+        b = ('    public static final long DEFAULT_MILLISECONDS = 20000;      //默认的超时时间' + L +
+             '    public static final long TK_CONNECT_MILLISECONDS = 10000;   // tkU216to：连接单独 10s，读写仍 20s')
+        t = t.replace(a, b, 1)
+        a2 = 'builder.connectTimeout(DEFAULT_MILLISECONDS, TimeUnit.MILLISECONDS);'
+        n = t.count(a2)
+        if n != 2:
+            fail('connectTimeout 锚点数量异常 %d' % n, p)
+        t = t.replace(a2, 'builder.connectTimeout(TK_CONNECT_MILLISECONDS, TimeUnit.MILLISECONDS);   // tkU216to')
+        write_text(p, t)
+        log('  + OkGo 连接超时 20s → 10s（读写不变）')
+
+    p = jp('app/src/main/java/com/github/catvod/net/OkHttp.java')
+    t = read_text(p)
+    if 'tkU216to' not in t:
+        a = '        if (base != null) return client = base.newBuilder().dns(dns()).retryOnConnectionFailure(true).addInterceptor(new OkhttpInterceptor()).build();   // tkU200'
+        if t.count(a) != 1:
+            fail('OkHttp base 分支锚点未命中 %d' % t.count(a), p)
+        b = ('        if (base != null) return client = base.newBuilder().dns(dns()).retryOnConnectionFailure(true)' + L +
+             '                .connectTimeout(CONNECT_TIMEOUT, TimeUnit.MILLISECONDS)' + L +
+             '                .readTimeout(READ_TIMEOUT, TimeUnit.MILLISECONDS)' + L +
+             '                .writeTimeout(WRITE_TIMEOUT, TimeUnit.MILLISECONDS)' + L +
+             '                .addInterceptor(new OkhttpInterceptor()).build();   // tkU216to：不再继承 OkGo 的 20s')
+        t = t.replace(a, b, 1)
+        write_text(p, t)
+        log('  + catvod 客户端显式 10s/30s（U214/U215 的收紧这次才生效）')
+
+
+def apply_home_sort_degrade():
+    """U216：接口源首页失败时，同域名降一档协议再要一次。
+
+    失败的三类都会落到 onError：DNS 卡住、连接被 reset、Cloudflare 直接回 403 挑战页。
+    以前 onError 第一句就把首页置空（postSortResult(null)），用户看到的就是「分类全没、
+    只剩主页」。这里改成先用 http:// 同路径再请求一次 —— 只换协议，地址、分类解析、
+    缓存流程照旧；http 也不通才真当失败。同一地址降级只做一次，不会循环。
+    """
+    L = chr(10)
+    p = jp('app/src/main/java/com/github/tvbox/osc/viewmodel/SourceViewModel.java')
+    t = read_text(p)
+
+    if 'tkU216sort' not in t:
+        a = '    public void getSort(final String sourceKey) {'
+        if t.count(a) != 1:
+            fail('getSort 锚点未命中 %d' % t.count(a), p)
+        meth = (
+            '    // tkU216sort：接口源首页失败 → 换 http 再要一次（只换协议，其余流程不变）' + L +
+            '    private static final java.util.HashSet<String> tkSortDegraded = new java.util.HashSet<>();' + L +
+            L +
+            '    private boolean tkDegradeSort(String sourceKey, SourceBean sb, int type) {' + L +
+            '        try {' + L +
+            '            if (sb == null || sb.getApi() == null) return false;' + L +
+            '            final String api = sb.getApi();' + L +
+            '            if (!api.startsWith("https://")) return false;' + L +
+            '            if (!tkSortDegraded.add(api)) return false;' + L +
+            '            final int tkType = type;' + L +
+            '            OkGo.<String>get("http://" + api.substring(8))' + L +
+            '                    .tag(sourceKey + "_sort_http")' + L +
+            '                    .execute(new AbsCallback<String>() {' + L +
+            '                        @Override' + L +
+            '                        public String convertResponse(okhttp3.Response response) throws Throwable {' + L +
+            '                            if (response.body() != null) return response.body().string();' + L +
+            '                            throw new IllegalStateException("网络请求错误");' + L +
+            '                        }' + L +
+            L +
+            '                        @Override' + L +
+            '                        public void onSuccess(Response<String> response) {' + L +
+            '                            String body = response.body();' + L +
+            '                            AbsSortXml x = null;' + L +
+            '                            try {' + L +
+            '                                if (tkType == 0) x = sortXml(sortResult, body == null ? "" : body);' + L +
+            '                                else if (tkType == 1) x = sortJson(sortResult, body == null ? "" : body);' + L +
+            '                            } catch (Throwable ignored) {' + L +
+            '                            }' + L +
+            '                            if (x != null) {' + L +
+            '                                try { attachSortSource(sourceKey, x); } catch (Throwable ignored) {' + L +
+            '                                }' + L +
+            '                                postSortResult(sourceKey, x);' + L +
+            '                                cacheSort(sourceKey, x);' + L +
+            '                            } else {' + L +
+            '                                postSortResult(sourceKey, null);' + L +
+            '                            }' + L +
+            '                        }' + L +
+            L +
+            '                        @Override' + L +
+            '                        public void onError(Response<String> response) {' + L +
+            '                            postSortResult(sourceKey, null);' + L +
+            '                        }' + L +
+            '                    });' + L +
+            '            return true;' + L +
+            '        } catch (Throwable e) {' + L +
+            '            return false;' + L +
+            '        }' + L +
+            '    }' + L +
+            L)
+        t = t.replace(a, meth + a, 1)
+
+        a2 = ('                        @Override' + L +
+              '                        public void onError(Response<String> response) {' + L +
+              '                            super.onError(response);' + L +
+              '                            postSortResult(sourceKey, null);' + L +
+              '                        }' + L +
+              '                    });' + L +
+              '        }else if (type == 4) {')
+        if t.count(a2) != 1:
+            fail('type0/1 onError 锚点未命中 %d' % t.count(a2), p)
+        b2 = ('                        @Override' + L +
+              '                        public void onError(Response<String> response) {' + L +
+              '                            super.onError(response);' + L +
+              '                            // tkU216sort：先降一档协议再要一次，别急着把首页置空' + L +
+              '                            if (tkDegradeSort(sourceKey, ApiConfig.get().getSource(sourceKey), type)) return;' + L +
+              '                            postSortResult(sourceKey, null);' + L +
+              '                        }' + L +
+              '                    });' + L +
+              '        }else if (type == 4) {')
+        t = t.replace(a2, b2, 1)
+        write_text(p, t)
+        log('  + 接口源首页失败 → http 协议降档重试一次')
+
+
+# ============================================================================
+# U217：播放页底栏「一进来就全摊开」—— U212 的旋转恢复无条件强拉 VISIBLE 干的
+#       现场：点影视源进播放页（半屏小窗 + 右侧信息），底栏 18 个按钮直接压在小窗上
+#       规矩应该是：默认不显示，点屏幕才出，全屏/半屏都一样
+#       顺带：搜索结果为空时跟首页一样降一档 http 重试，别让 https 被拦的源白白少掉
+# ============================================================================
+
+
+def apply_bar_visible_discipline():
+    """U217：底栏不再被强制弹出，只做状态校正。
+
+    U212 为了治「竖→横后底栏不出来」，在 tkRotateRecover 里无条件把
+    mBottomRoot/mTopRoot1/mTopRoot2/mTopBar 全部 setVisibility(VISIBLE) 再 showBottom()。
+    而 onSizeChanged 每次尺寸变化都会调它 —— 详情页/半屏播放的小窗第一次测量时就被命中，
+    于是刚点进播放页，18 个按钮已经全压在小画面上，用户看到的就是「一进来就乱」。
+
+    现在改成：
+      · 底栏本来不可见 → 保持 GONE，并停掉上一轮的自动隐藏计时（点一下能干净地出来）
+      · 底栏本来可见 → 只做 alpha 校正 + 重新计时，不再重复 show
+    同时给 onSingleTapConfirmed 补一条：可见但 alpha 还没到 1（淡出/旋转残影）也算隐藏，
+    点一下要真正实出来，不能判成「已显示」直接收走。
+    """
+    L = chr(10)
+    p = jp('app/src/main/java/com/github/tvbox/osc/player/controller/VodController.java')
+    t = read_text(p)
+
+    if 'tkU217bar' not in t:
+        a = ('    private void tkRotateRecover() {' + L +
+             '        try {' + L +
+             '            initLandscapePortraitBtnInfo();' + L +
+             '            tkAdaptiveUi();' + L +
+             '            mHandler.removeMessages(1003);   // 撤掉待执行的「隐藏底栏」' + L +
+             '            if (mBottomRoot != null) mBottomRoot.setVisibility(VISIBLE);' + L +
+             '            if (mTopRoot1 != null) mTopRoot1.setVisibility(VISIBLE);' + L +
+             '            if (mTopRoot2 != null) mTopRoot2.setVisibility(VISIBLE);' + L +
+             '            if (mTopBar != null) mTopBar.setVisibility(VISIBLE);' + L +
+             '            showBottom();' + L +
+             '            try {' + L +
+             '                myHandle.removeCallbacks(myRunnable);' + L +
+             '                myHandle.postDelayed(myRunnable, myHandleSeconds);   // 重新计时自动隐藏' + L +
+             '            } catch (Throwable ignored) {' + L +
+             '            }' + L +
+             '        } catch (Throwable ignored) {' + L +
+             '        }' + L +
+             '    }')
+        if t.count(a) != 1:
+            fail('tkRotateRecover 锚点未命中 %d' % t.count(a), p)
+        b = ('    private void tkRotateRecover() {' + L +
+             '        try {' + L +
+             '            initLandscapePortraitBtnInfo();' + L +
+             '            tkAdaptiveUi();' + L +
+             '            mHandler.removeMessages(1003);   // 撤掉待执行的「隐藏底栏」' + L +
+             '            // tkU217bar：不主动弹底栏。详情页/半屏小窗、全屏播放都守「点屏幕才出」；' + L +
+             '            // 这里只校正状态，免得一进播放页 18 个按钮就压在小画面上。' + L +
+             '            if (mBottomRoot != null && mBottomRoot.getVisibility() != VISIBLE) {' + L +
+             '                mBottomRoot.setVisibility(GONE);' + L +
+             '                if (mTopRoot1 != null) mTopRoot1.setVisibility(GONE);' + L +
+             '                if (mTopRoot2 != null) mTopRoot2.setVisibility(GONE);' + L +
+             '                if (mTopBar != null) mTopBar.setVisibility(GONE);' + L +
+             '                try {' + L +
+             '                    myHandle.removeCallbacks(myRunnable);   // 停掉上一轮的自动隐藏，点一下不会被立刻收走' + L +
+             '                } catch (Throwable ignored) {' + L +
+             '                }' + L +
+             '            } else if (mBottomRoot != null) {' + L +
+             '                mBottomRoot.setAlpha(1f);   // 半透明残影校正' + L +
+             '                try {' + L +
+             '                    myHandle.removeCallbacks(myRunnable);' + L +
+             '                    myHandle.postDelayed(myRunnable, myHandleSeconds);' + L +
+             '                } catch (Throwable ignored) {' + L +
+             '                }' + L +
+             '            }' + L +
+             '        } catch (Throwable ignored) {' + L +
+             '        }' + L +
+             '    }')
+        t = t.replace(a, b, 1)
+
+        a2 = ('    public boolean onSingleTapConfirmed(MotionEvent e) {' + L +
+              '        myHandle.removeCallbacks(myRunnable);' + L +
+              '        if (!isBottomVisible()) {' + L +
+              '            showBottom();' + L +
+              '            // 闲置计时关闭' + L +
+              '            myHandle.postDelayed(myRunnable, myHandleSeconds);' + L +
+              '        } else {' + L +
+              '            hideBottom();' + L +
+              '        }' + L +
+              '        return true;' + L +
+              '    }')
+        if t.count(a2) != 1:
+            fail('onSingleTapConfirmed 锚点未命中 %d' % t.count(a2), p)
+        b2 = ('    public boolean onSingleTapConfirmed(MotionEvent e) {' + L +
+              '        myHandle.removeCallbacks(myRunnable);' + L +
+              '        // tkU217bar：可见但还没实出来（淡出/旋转残影）也算隐藏，点一下必须先实出来' + L +
+              '        boolean tkHidden = !isBottomVisible() || (mBottomRoot != null && mBottomRoot.getAlpha() < 0.5f);' + L +
+              '        if (tkHidden) {' + L +
+              '            if (mBottomRoot != null) mBottomRoot.setAlpha(1f);' + L +
+              '            showBottom();' + L +
+              '            // 闲置计时关闭' + L +
+              '            myHandle.postDelayed(myRunnable, myHandleSeconds);' + L +
+              '        } else {' + L +
+              '            hideBottom();' + L +
+              '        }' + L +
+              '        return true;' + L +
+              '    }')
+        t = t.replace(a2, b2, 1)
+        write_text(p, t)
+        log('  + 底栏不再强制弹出：不可见就保持隐藏，点一下才出（含 alpha 残影判定）')
+
+
+def apply_search_degrade():
+    """U217：接口源搜索失败时也走一次 http 降档，跟首页同一套处置。
+
+    搜索的 onError 以前直接 postEmptySearchResult —— 那这个源在结果里就彻底消失了。
+    lovedan 这类站 https 被 Cloudflare 拦、http 却正常，搜索端等于白丢一个源。
+    只换协议，地址/解析/计数流程不变；同一「源+搜索批次」只降一次，不循环。
+    """
+    L = chr(10)
+    p = jp('app/src/main/java/com/github/tvbox/osc/viewmodel/SourceViewModel.java')
+    t = read_text(p)
+    if 'tkU217search' in t:
+        log('  = 搜索降档已在（幂等跳过）')
+        return
+
+    a = '    // searchContent' + L + '    public void getSearch(String sourceKey, String wd) {'
+    if t.count(a) != 1:
+        fail('getSearch 段锚点未命中 %d' % t.count(a), p)
+    meth = (
+        '    // tkU217search：搜索失败 → 同域名换 http 再要一次（只换协议）' + L +
+        '    private static final java.util.HashSet<String> tkSearchDegraded = new java.util.HashSet<>();' + L +
+        L +
+        '    private boolean tkDegradeSearch(String sourceKey, String wd, String searchToken, MutableLiveData<AbsXml> result, int type, String requestTag) {' + L +
+        '        try {' + L +
+        '            SourceBean sb = ApiConfig.get().getSource(sourceKey);' + L +
+        '            if (sb == null || sb.getApi() == null) return false;' + L +
+        '            final String api = sb.getApi();' + L +
+        '            if (!api.startsWith("https://")) return false;' + L +
+        '            if (!tkSearchDegraded.add(api + "|" + searchToken)) return false;' + L +
+        '            final int tkType = type;' + L +
+        '            final String tkWd = wd;' + L +
+        '            OkGo.<String>get("http://" + api.substring(8))' + L +
+        '                    .params("wd", tkWd)' + L +
+        '                    .params(tkType == 1 ? "ac" : null, tkType == 1 ? "detail" : null)' + L +
+        '                    .tag(requestTag + "_http")' + L +
+        '                    .execute(new AbsCallback<String>() {' + L +
+        '                        @Override' + L +
+        '                        public String convertResponse(okhttp3.Response response) throws Throwable {' + L +
+        '                            if (response.body() != null) return response.body().string();' + L +
+        '                            throw new IllegalStateException("网络请求错误");' + L +
+        '                        }' + L +
+        L +
+        '                        @Override' + L +
+        '                        public void onSuccess(Response<String> response) {' + L +
+        '                            String body = response.body();' + L +
+        '                            try {' + L +
+        '                                if (tkType == 0) xml(result, body, sourceKey, searchToken);' + L +
+        '                                else json(result, body, sourceKey, searchToken);' + L +
+        '                            } catch (Throwable th) {' + L +
+        '                                postEmptySearchResult(result, sourceKey, searchToken);' + L +
+        '                            }' + L +
+        '                        }' + L +
+        L +
+        '                        @Override' + L +
+        '                        public void onError(Response<String> response) {' + L +
+        '                            postEmptySearchResult(result, sourceKey, searchToken);' + L +
+        '                        }' + L +
+        '                    });' + L +
+        '            return true;' + L +
+        '        } catch (Throwable e) {' + L +
+        '            return false;' + L +
+        '        }' + L +
+        '    }' + L +
+        L)
+    t = t.replace(a, meth + a, 1)
+
+    a2 = ('                        @Override' + L +
+          '                        public void onError(Response<String> response) {' + L +
+          '                            super.onError(response);' + L +
+          '                            postEmptySearchResult(result, sourceBean.getKey(), searchToken);' + L +
+          '                        }' + L +
+          '                    });')
+    if t.count(a2) != 1:
+        fail('搜索 onError 锚点未命中 %d' % t.count(a2), p)
+    b2 = ('                        @Override' + L +
+          '                        public void onError(Response<String> response) {' + L +
+          '                            super.onError(response);' + L +
+          '                            // tkU217search：先换 http 再要一次，别让这个源在结果里直接消失' + L +
+          '                            if (tkDegradeSearch(sourceKey, wd, searchToken, result, type, requestTag)) return;' + L +
+          '                            postEmptySearchResult(result, sourceBean.getKey(), searchToken);' + L +
+          '                        }' + L +
+          '                    });')
+    t = t.replace(a2, b2, 1)
+    write_text(p, t)
+    log('  + 搜索失败 → http 协议降档重试一次')
+
+
+# ============================================================================
+# U218：单站搜索「内容少」的真因 —— 苹果CMS 接口一页只给 20 条，APP 从来只取第 1 页
+#       实测（艾旦 lovedan.net）：wd=斗罗 → total=60 pagecount=3，但一次只回 20 条；
+#       TVBox 的 getSearch 没有 pg 参数也不翻页 → 后面 40 条全部丢掉。
+#       处置：type1 自己按 pg 往后翻（上限 3 页 / 60 条）合并，再按相关度重排
+# ============================================================================
+
+
+def apply_search_paging():
+    """U218：接口源搜索自己翻页 + 相关度重排。
+
+    实测数据（机房 IPv4 直连该站接口）：
+        wd=斗罗  → total=60, pagecount=3, pg=1 只回 20 条，pg=2 / pg=3 各回 20 条
+        wd=良人  → total=43, pagecount=3
+    而 getSearch 的 type0/1 分支只发一次请求、没有任何分页参数 —— 用户看到的就是
+    「单独站搜索东西很少」，其实站里有一半多的结果根本没被取回来。
+
+    改法（只动 type1 苹果CMS JSON，不碰 type0 的 XML 拼接）：
+      · 按 pg=1..min(pagecount,3) 逐页取，合并成一个 list；
+      · 第 1 页 https 失败时同路径自动换 http 再跑（与 U216 首页降档同一套判断）；
+      · 合并后按「同名 > 名字开头 > 名字包含 > 其它」重排，关键词搜索才像样；
+      · 只调用一次原解析 json(...)，搜索计数不会乱。
+    快速搜索（详情页那个「快速搜索」）保持一页不动 —— 那个是并发问所有源，翻页只会更慢。
+    """
+    L = chr(10)
+    p = jp('app/src/main/java/com/github/tvbox/osc/viewmodel/SourceViewModel.java')
+    t = read_text(p)
+    if 'tkU218' in t:
+        log('  = 搜索翻页已在（幂等跳过）')
+        return
+
+    anchor = '    // searchContent' + L + '    public void getSearch(String sourceKey, String wd) {'
+    if t.count(anchor) != 1:
+        fail('searchContent 段锚点未命中 %d' % t.count(anchor), p)
+
+    meth = (
+        '    // tkU218：单站搜索翻页聚合 + 相关度重排（苹果CMS 一页 20 条，只取第 1 页会少一半以上）' + L +
+        '    private static final java.util.concurrent.ExecutorService tkSearchPagePool = java.util.concurrent.Executors.newFixedThreadPool(4);' + L +
+        '    private static final int TK_SEARCH_MAX_PAGE = 3;' + L +
+        L +
+        '    private static int tkSearchScore(String name, String kw) {' + L +
+        '        if (name == null) return 0;' + L +
+        '        String n = name.replaceAll("[\\\\s\\\\-_·:：,，。.()（）\\\\[\\\\]【】]", "");' + L +
+        '        String k = kw == null ? "" : kw.replaceAll("[\\\\s\\\\-_·:：,，。.()（）\\\\[\\\\]【】]", "");' + L +
+        '        if (k.isEmpty()) return 1;' + L +
+        '        if (n.equalsIgnoreCase(k)) return 100;' + L +
+        '        if (n.startsWith(k)) return 80 - Math.min(40, Math.max(0, n.length() - k.length()));' + L +
+        '        if (n.contains(k)) return 50 - Math.min(30, Math.max(0, n.length() - k.length()));' + L +
+        '        return 10;' + L +
+        '    }' + L +
+        L +
+        '    private static String tkU218Name(com.google.gson.JsonObject o) {' + L +
+        '        try {' + L +
+        '            return (o.has("vod_name") && !o.get("vod_name").isJsonNull()) ? o.get("vod_name").getAsString() : "";' + L +
+        '        } catch (Throwable e) {' + L +
+        '            return "";' + L +
+        '        }' + L +
+        '    }' + L +
+        L +
+        '    private static String tkU218Clean(String s) {' + L +
+        '        if (s == null) return "";' + L +
+        '        String t = s.trim();' + L +
+        '        if (!t.isEmpty() && t.charAt(0) == \'\\ufeff\') t = t.substring(1).trim();' + L +
+        '        if (t.startsWith("{") || t.startsWith("[")) return t;' + L +
+        '        int i = t.indexOf(\'{\');' + L +
+        '        int j = t.lastIndexOf(\'}\');' + L +
+        '        return (i >= 0 && j > i) ? t.substring(i, j + 1) : t;' + L +
+        '    }' + L +
+        L +
+        '    private static String tkU218Get(String url) {' + L +
+        '        try {' + L +
+        '            okhttp3.Request req = new okhttp3.Request.Builder().url(url)' + L +
+        '                    .header("User-Agent", "Mozilla/5.0 (Linux; Android 12; SM-G981B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36")' + L +
+        '                    .header("Accept", "*/*")' + L +
+        '                    .build();' + L +
+        '            okhttp3.Response res = com.github.catvod.net.OkHttp.client(10000).newCall(req).execute();' + L +
+        '            try {' + L +
+        '                String body = res.body() != null ? res.body().string() : null;' + L +
+        '                if (body == null) return null;' + L +
+        '                body = body.trim();' + L +
+        '                if (body.isEmpty()) return null;' + L +
+        '                if (body.startsWith("<")) return null;   // 403 挑战页 / HTML 壳一律当失败' + L +
+        '                return body;' + L +
+        '            } finally {' + L +
+        '                res.close();' + L +
+        '            }' + L +
+        '        } catch (Throwable e) {' + L +
+        '            return null;' + L +
+        '        }' + L +
+        '    }' + L +
+        L +
+        '    private String tkU218Fetch(String api, String wd) {' + L +
+        '        if (api == null || api.isEmpty()) return null;' + L +
+        '        String base = api;' + L +
+        '        String enc;' + L +
+        '        try {' + L +
+        '            enc = java.net.URLEncoder.encode(wd == null ? "" : wd, "UTF-8");' + L +
+        '        } catch (Throwable e) {' + L +
+        '            enc = wd == null ? "" : wd;' + L +
+        '        }' + L +
+        '        java.util.ArrayList<com.google.gson.JsonObject> all = new java.util.ArrayList<>();' + L +
+        '        int pages = TK_SEARCH_MAX_PAGE;' + L +
+        '        for (int pg = 1; pg <= pages; pg++) {' + L +
+        '            String qs = (base.contains("?") ? "&" : "?") + "ac=detail&wd=" + enc + "&pg=" + pg;' + L +
+        '            String body = tkU218Get(base + qs);' + L +
+        '            if (body == null && pg == 1 && base.startsWith("https://")) {' + L +
+        '                String low = "http://" + base.substring(8);' + L +
+        '                body = tkU218Get(low + qs);' + L +
+        '                if (body != null) base = low;   // 后面几页跟着走 http' + L +
+        '            }' + L +
+        '            if (body == null) break;' + L +
+        '            try {' + L +
+        '                com.google.gson.JsonObject obj = com.google.gson.JsonParser.parseString(tkU218Clean(body)).getAsJsonObject();' + L +
+        '                if (pg == 1 && obj.has("pagecount") && !obj.get("pagecount").isJsonNull()) {' + L +
+        '                    int pc = 1;' + L +
+        '                    try { pc = obj.get("pagecount").getAsInt(); } catch (Throwable ignored) {' + L +
+        '                    }' + L +
+        '                    pages = Math.max(1, Math.min(TK_SEARCH_MAX_PAGE, pc));' + L +
+        '                }' + L +
+        '                com.google.gson.JsonArray list = (obj.has("list") && obj.get("list").isJsonArray()) ? obj.getAsJsonArray("list") : null;' + L +
+        '                if (list == null || list.size() == 0) break;' + L +
+        '                for (com.google.gson.JsonElement e : list) {' + L +
+        '                    if (e != null && e.isJsonObject()) all.add(e.getAsJsonObject());' + L +
+        '                }' + L +
+        '            } catch (Throwable th) {' + L +
+        '                break;' + L +
+        '            }' + L +
+        '        }' + L +
+        '        if (all.isEmpty()) return null;' + L +
+        '        try {' + L +
+        '            final String kw = wd == null ? "" : wd;' + L +
+        '            java.util.Collections.sort(all, new java.util.Comparator<com.google.gson.JsonObject>() {' + L +
+        '                @Override' + L +
+        '                public int compare(com.google.gson.JsonObject a, com.google.gson.JsonObject b) {' + L +
+        '                    return tkSearchScore(tkU218Name(b), kw) - tkSearchScore(tkU218Name(a), kw);' + L +
+        '                }' + L +
+        '            });' + L +
+        '        } catch (Throwable ignored) {' + L +
+        '        }' + L +
+        '        com.google.gson.JsonArray arr = new com.google.gson.JsonArray();' + L +
+        '        for (com.google.gson.JsonObject o : all) arr.add(o);' + L +
+        '        com.google.gson.JsonObject out = new com.google.gson.JsonObject();' + L +
+        '        out.add("list", arr);' + L +
+        '        out.addProperty("page", 1);' + L +
+        '        out.addProperty("pagecount", 1);' + L +
+        '        out.addProperty("limit", all.size());' + L +
+        '        out.addProperty("total", all.size());' + L +
+        '        return out.toString();' + L +
+        '    }' + L +
+        L +
+        '    private void tkSearchJsonPaged(final String sourceKey, final String wd, final String searchToken, final MutableLiveData<AbsXml> result) {' + L +
+        '        try {' + L +
+        '            tkSearchPagePool.execute(new Runnable() {' + L +
+        '                @Override' + L +
+        '                public void run() {' + L +
+        '                    String body = null;' + L +
+        '                    try {' + L +
+        '                        SourceBean sb = ApiConfig.get().getSource(sourceKey);' + L +
+        '                        body = tkU218Fetch(sb == null ? null : sb.getApi(), wd);' + L +
+        '                    } catch (Throwable th) {' + L +
+        '                        th.printStackTrace();' + L +
+        '                    }' + L +
+        '                    final String fin = body;' + L +
+        '                    mainHandler.post(new Runnable() {' + L +
+        '                        @Override' + L +
+        '                        public void run() {' + L +
+        '                            if (fin == null) {' + L +
+        '                                postEmptySearchResult(result, sourceKey, searchToken);' + L +
+        '                                return;' + L +
+        '                            }' + L +
+        '                            try {' + L +
+        '                                json(result, fin, sourceKey, searchToken);' + L +
+        '                            } catch (Throwable th) {' + L +
+        '                                postEmptySearchResult(result, sourceKey, searchToken);' + L +
+        '                            }' + L +
+        '                        }' + L +
+        '                    });' + L +
+        '                }' + L +
+        '            });' + L +
+        '        } catch (Throwable e) {' + L +
+        '            postEmptySearchResult(result, sourceKey, searchToken);' + L +
+        '        }' + L +
+        '    }' + L +
+        L)
+    t = t.replace(anchor, meth + anchor, 1)
+
+    a2 = ('        } else if (type == 0 || type == 1) {' + L +
+          '            OkGo.<String>get(sourceBean.getApi())' + L +
+          '                    .params("wd", wd)' + L +
+          '                    .params(type == 1 ? "ac" : null, type == 1 ? "detail" : null)' + L +
+          '                    .tag(requestTag)')
+    if t.count(a2) != 1:
+        fail('主搜索 type0/1 分支锚点未命中 %d' % t.count(a2), p)
+    b2 = ('        } else if (type == 0 || type == 1) {' + L +
+          '            if (type == 1) {   // tkU218：苹果CMS JSON 自己翻页聚合 + 相关度重排' + L +
+          '                tkSearchJsonPaged(sourceKey, wd, searchToken, result);' + L +
+          '                return;' + L +
+          '            }' + L +
+          '            OkGo.<String>get(sourceBean.getApi())' + L +
+          '                    .params("wd", wd)' + L +
+          '                    .params(type == 1 ? "ac" : null, type == 1 ? "detail" : null)' + L +
+          '                    .tag(requestTag)')
+    t = t.replace(a2, b2, 1)
+    write_text(p, t)
+    log('  + 单站搜索翻页聚合（上限 3 页 / 60 条）+ 相关度重排')
+
+
+# ============================================================================
+# U219：MPV 偶尔进度条拖不动
+#       现场：seekTo 一律发 "absolute+exact" —— 走 m3u8/分段流时要等目标段下载并精确解码，
+#             加上 cache-secs 只有 8 秒，seek 越过缓存就变成「拖了没反应/弹回原位」。
+#       处置：按流类型选 seek 模式 + 开 force-seekable / demuxer-seekable-cache + 加大缓存窗口
+#              + 1.6 秒没到位自动按关键帧补一次
+# ============================================================================
+
+
+def apply_mpv_seek_reliable():
+    """U219：MPV 进度条拖动可靠性。
+
+    三个成因叠在一起：
+      ① seekTo 固定 "absolute+exact"：HLS 分段流只能定位到段边界，exact 会让 mpv 先下到
+         目标段再精确解码，慢的时候几秒没有反应，用户以为拖不动；
+      ② 没开 force-seekable：走本地代理/m3u8 的流常被判「不可 seek」，mpv 直接吞掉这次 seek，
+         进度条弹回原位 —— 这就是「偶尔不能拖」；
+      ③ cache-secs 只有 8 秒（U206 为起播快压下来的），目标位置一旦越过缓存就要重拉。
+
+    改法：
+      · 开 force-seekable=yes / demuxer-seekable-cache=yes（缓存内拖动立刻响应）；
+      · cache-secs 8 → 12（起播不受影响，cache-pause-initial 仍是 no）；
+      · seek 模式按 URL 自适应：m3u8/hls 用 absolute+keyframes（hr-seek=no，别为精度白等），
+        其余直链仍 absolute+exact（±0 秒）；
+      · 兜底：1.6 秒后位置离目标还差 8 秒以上且不在缓冲，按 keyframes 再要一次。
+    """
+    L = chr(10)
+    p = jp('app/src/main/java/com/github/tvbox/osc/player/MpvKernelPlayer.java')
+    t = read_text(p)
+    if 'tkU219' in t:
+        log('  = MPV seek 加固已在（幂等跳过）')
+        return
+
+    # ① 可 seek 三件套（插在 initPlayer 的参数段里）
+    a = '                opt("demuxer-max-back-bytes", "8388608");   // 8MB 回看缓冲'
+    if t.count(a) != 1:
+        fail('max-back 锚点未命中 %d' % t.count(a), p)
+    b = (a + L +
+         '                opt("force-seekable", "yes");            // tkU219：被判不可 seek 的流也强制能拖' + L +
+         '                opt("demuxer-seekable-cache", "yes");    // tkU219：缓存范围内的拖动立刻响应，不必重拉' + L +
+         '                opt("hr-seek", "yes");                   // tkU219：精确 seek 默认开，HLS 那路在 seekTo 里单独关')
+    t = t.replace(a, b, 1)
+
+    # ② 缓存窗口 8 → 12 秒（两处参数段一起改）
+    n = t.count('opt("cache-secs", "8")')
+    if n != 2:
+        fail('cache-secs 锚点数量异常 %d' % n, p)
+    t = t.replace('opt("cache-secs", "8")', 'opt("cache-secs", "12")')
+
+    # ③ seekTo 按流类型选模式 + 补发兜底
+    a3 = ('    @Override' + L +
+          '    public void seekTo(long time) {' + L +
+          '        try {' + L +
+          '            if (mInited) {' + L +
+          '                MPVLib.command(new String[]{"seek", String.format(Locale.US, "%.3f", time / 1000f), "absolute+exact"});' + L +
+          '            }' + L +
+          '        } catch (Throwable ignored) {' + L +
+          '        }' + L +
+          '    }')
+    if t.count(a3) != 1:
+        fail('seekTo 锚点未命中 %d' % t.count(a3), p)
+    b3 = (
+        '    // tkU219：拖动可靠性 —— HLS 只认段边界，exact 会白等；直链仍走 exact 保精度' + L +
+        '    private volatile int mTkSeekSeq = 0;' + L +
+        L +
+        '    @Override' + L +
+        '    public void seekTo(long time) {' + L +
+        '        try {' + L +
+        '            if (!mInited) return;' + L +
+        '            String tkUrl = mLastUrl == null ? "" : mLastUrl.toLowerCase();' + L +
+        '            boolean tkHls = tkUrl.contains("m3u8") || tkUrl.contains("/hls/") || tkUrl.contains("type=hls");' + L +
+        '            final long tkTarget = time;' + L +
+        '            final int tkSeq = ++mTkSeekSeq;' + L +
+        '            try {' + L +
+        '                MPVLib.setPropertyString("hr-seek", tkHls ? "no" : "yes");' + L +
+        '            } catch (Throwable ignored) {' + L +
+        '            }' + L +
+        '            MPVLib.command(new String[]{"seek", String.format(Locale.US, "%.3f", time / 1000f),' + L +
+        '                    tkHls ? "absolute+keyframes" : "absolute+exact"});' + L +
+        '            mMain.postDelayed(new Runnable() {' + L +
+        '                @Override' + L +
+        '                public void run() {' + L +
+        '                    try {' + L +
+        '                        if (tkSeq != mTkSeekSeq || mReleased || !mInited || mBuffering) return;' + L +
+        '                        if (Math.abs(mPositionMs - tkTarget) > 8000) {' + L +
+        '                            MPVLib.command(new String[]{"seek", String.format(Locale.US, "%.3f", tkTarget / 1000f), "absolute+keyframes"});' + L +
+        '                        }' + L +
+        '                    } catch (Throwable ignored) {' + L +
+        '                    }' + L +
+        '                }' + L +
+        '            }, 1600);' + L +
+        '        } catch (Throwable ignored) {' + L +
+        '        }' + L +
+        '    }')
+    t = t.replace(a3, b3, 1)
+
+    write_text(p, t)
+    log('  + seek 按流类型选模式（m3u8→keyframes / 直链→exact）+ force-seekable + 缓存窗口 12s + 1.6s 补发')
+
+
+# ============================================================================
+# U220：切内核后闪退（"内核播不了→自动切换→等→闪退"）
+#       闪退点在 native 段：libmpv 的 create/destroy/command 全是 native 静态方法，
+#       Java 侧没有任何状态保护，一旦在已销毁的 handle 上再调一次就是 SIGSEGV，捕不到、也不进 NZ_crash.txt。
+#       三条会踩到的路：
+#         ① initPlayer 复用分支抛异常 → mInited=false 后直接落到 MPVLib.create()，
+#            而 native 侧实例还活着 → 第二次 create 叠在旧 handle 上；
+#         ② release() 只判 mInited，不判 native 是否还在 → 别人 destroy 过之后仍发 stop；
+#         ③ 自动切内核与 autoRetry 两套去抖各算各的，60 秒窗口里 EXO↔MPV 能来回切两次以上，
+#            每次 release + 重建内核，MPV 的 10 秒池和全局 handle 就在反复重建里被踩。
+#       另外 VideoView.initPlayer 直接覆盖 mMediaPlayer 不释放旧实例，重复起播时两个内核并存、
+#       同时往同一 surface 送帧，同样是 native 崩的温床。
+# ============================================================================
+
+
+def apply_kernel_switch_crash_guard():
+    """U220：内核切换期 native 崩溃防护。"""
+    L = chr(10)
+    p = jp('app/src/main/java/com/github/tvbox/osc/player/MpvKernelPlayer.java')
+    t = read_text(p)
+    if 'tkU220' in t:
+        log('  = 内核切换崩溃防护已在（幂等跳过）')
+        return
+
+    # ① opt() 先认「native 还活着」再写参数
+    a1 = ('    private void opt(String key, String value) {' + L +
+          '        try {' + L +
+          '            MPVLib.setOptionString(key, value);')
+    if t.count(a1) != 1:
+        fail('opt 锚点未命中 %d' % t.count(a1), p)
+    b1 = ('    private void opt(String key, String value) {' + L +
+          '        if (!sLibAlive) return;   // tkU220：native 已销毁就一个字都别写' + L +
+          '        try {' + L +
+          '            MPVLib.setOptionString(key, value);')
+    t = t.replace(a1, b1, 1)
+
+    # ② 复用分支失败：先把 native 清干净，再走下面的 create（绝不能叠着建）
+    a2 = ('            } catch (Throwable t) {' + L +
+          '                mInited = false;' + L +
+          '            }' + L +
+          '        }' + L +
+          '        if (!isSupported(mAppContext)) {')
+    if t.count(a2) != 1:
+        fail('reuse catch 锚点未命中 %d' % t.count(a2), p)
+    b2 = ('            } catch (Throwable t) {' + L +
+          '                mInited = false;' + L +
+          '                // tkU220：复用没接上，可能是池里的 handle 已经失效。先销毁再重建，' + L +
+          '                //          否则下面的 MPVLib.create() 会叠在旧 handle 上 → native 段直接崩' + L +
+          '                try {' + L +
+          '                    MPVLib.destroy();' + L +
+          '                } catch (Throwable ignored) {' + L +
+          '                }' + L +
+          '                sLibAlive = false;' + L +
+          '            }' + L +
+          '        }' + L +
+          '        if (!isSupported(mAppContext)) {')
+    t = t.replace(a2, b2, 1)
+
+    # ③ release()：native 不在了就别再发命令，也别把池标记成「还活着」
+    a3 = ('        try {' + L +
+          '            if (mInited) {' + L +
+          '                MPVLib.removeObserver(this);')
+    if t.count(a3) != 1:
+        fail('release 锚点未命中 %d' % t.count(a3), p)
+    b3 = ('        try {' + L +
+          '            if (mInited && sLibAlive) {   // tkU220：native 已销毁时这里什么都不做' + L +
+          '                MPVLib.removeObserver(this);')
+    t = t.replace(a3, b3, 1)
+
+    a4 = ('                // tk：先留着不销毁，10 秒内还有新播放（切集/切内核）直接复用' + L +
+          '                sLibAlive = true;' + L +
+          '                tkScheduleIdleDestroy();')
+    if t.count(a4) != 1:
+        fail('release 池锚点未命中 %d' % t.count(a4), p)
+    b4 = ('                // tk：先留着不销毁，10 秒内还有新播放（切集/切内核）直接复用。' + L +
+          '                // tkU220：走到这里说明 native 本来就在，不能再无条件置 true（会把已销毁的当活的）' + L +
+          '                tkScheduleIdleDestroy();')
+    t = t.replace(a4, b4, 1)
+
+    # ④ 重建 vo 时先撤掉待执行的池销毁，避免「刚重建又被池回收」
+    a5 = ('        sLibAlive = false;' + L +
+          '        mInited = false;' + L +
+          '        mPrepared = false;' + L +
+          '        mMain.postDelayed(new Runnable() {')
+    if t.count(a5) != 1:
+        fail('reinit 锚点未命中 %d' % t.count(a5), p)
+    b5 = ('        sLibAlive = false;' + L +
+          '        mInited = false;' + L +
+          '        mPrepared = false;' + L +
+          '        if (sIdleDestroy != null) {   // tkU220：池里那条延时销毁撤掉，别和新实例抢' + L +
+          '            sPoolHandler.removeCallbacks(sIdleDestroy);' + L +
+          '            sIdleDestroy = null;' + L +
+          '        }' + L +
+          '        mMain.postDelayed(new Runnable() {')
+    t = t.replace(a5, b5, 1)
+
+    write_text(p, t)
+    log('  + MPV 生命周期闸门：opt 认 native 状态 / 复用失败先 destroy 再 create / release 不再虚标存活 / 重建前撤池销毁')
+
+    # ⑤ VideoView.initPlayer 覆盖前先释放旧内核（两个内核并存会同时往一个 surface 送帧）
+    p2 = jp('player/src/main/java/xyz/doikki/videoplayer/player/VideoView.java')
+    t2 = read_text(p2)
+    if 'tkU220' in t2:
+        log('  = VideoView 旧内核回收已在（幂等跳过）')
+        return
+    a6 = ('    protected void initPlayer() {' + L +
+          '        mMediaPlayer = mPlayerFactory.createPlayer(getContext());')
+    if t2.count(a6) != 1:
+        fail('VideoView.initPlayer 锚点未命中 %d' % t2.count(a6), p2)
+    b6 = ('    protected void initPlayer() {' + L +
+          '        // tkU220：换内核/重起播时先把上一个内核收掉。原来直接覆盖引用，' + L +
+          '        //          旧实例既没 release 还在跑 tick，两个内核同时往一个 surface 送帧 → native 崩' + L +
+          '        if (mMediaPlayer != null) {' + L +
+          '            try {' + L +
+          '                mMediaPlayer.setPlayerEventListener(null);' + L +
+          '            } catch (Throwable ignored) {' + L +
+          '            }' + L +
+          '            try {' + L +
+          '                mMediaPlayer.release();' + L +
+          '            } catch (Throwable ignored) {' + L +
+          '            }' + L +
+          '            mMediaPlayer = null;' + L +
+          '        }' + L +
+          '        mMediaPlayer = mPlayerFactory.createPlayer(getContext());')
+    t2 = t2.replace(a6, b6, 1)
+    write_text(p2, t2)
+    log('  + VideoView.initPlayer：建新内核前先 release 旧内核')
+
+
+def apply_kernel_switch_serial():
+    """U220：一次播放只允许自动切一次内核，别让 autoRetry 在 60 秒窗口里 EXO↔MPV 拉锯。"""
+    L = chr(10)
+    p = jp('app/src/main/java/com/github/tvbox/osc/ui/fragment/PlayFragment.java')
+    t = read_text(p)
+    if 'tkU220' in t:
+        log('  = 内核切换串行化已在（幂等跳过）')
+        return
+
+    a1 = '    private boolean tkEngineSwitched = false;'
+    if t.count(a1) != 1:
+        fail('tkEngineSwitched 锚点未命中 %d' % t.count(a1), p)
+    t = t.replace(a1, a1 + L + '    private long tkEngineSwitchedAt = 0L;   // tkU220：上次自动切内核的时间', 1)
+
+    a2 = '            tkEngineSwitched = true;               // tkU205：一次播放只兜底切一次'
+    if t.count(a2) != 1:
+        fail('tkEngineSwitched 赋值锚点未命中 %d' % t.count(a2), p)
+    t = t.replace(a2, a2 + L + '            tkEngineSwitchedAt = System.currentTimeMillis();   // tkU220', 1)
+
+    a3 = ('            if (allowSwitchPlayer && !hasAutoSwitchedPlayer) {' + L +
+          '                LOG.i("echo-autoRetry switch player and replay current url");')
+    if t.count(a3) != 1:
+        fail('autoRetry switch 锚点未命中 %d' % t.count(a3), p)
+    b3 = ('            // tkU220：刚自动切过内核就别再让 autoRetry 反着切回去，两次 release+重建是闪退的温床' + L +
+          '            if (allowSwitchPlayer && !hasAutoSwitchedPlayer' + L +
+          '                    && System.currentTimeMillis() - tkEngineSwitchedAt > 60000L) {' + L +
+          '                LOG.i("echo-autoRetry switch player and replay current url");')
+    t = t.replace(a3, b3, 1)
+
+    write_text(p, t)
+    log('  + 自动切内核后 60 秒内禁止 autoRetry 反向切换（一次播放最多换一次内核）')
+
+
+# ============================================================================
+# U221：艾旦这类 type1 站"又加载不出来"——200 回来的是挑战页/空分类，不是网络错误
+#       现场：配置里写的是 https://lovedan.net/api.php/provide/vod/，站点在 Cloudflare 后面。
+#             https 被 JS 挑战时返回的是 200 + HTML（或 200 + 空列表），OkGo 认为成功，
+#             U216 的 tkDegradeSort 只在 onError 里换 http —— 这条路根本不会触发，
+#             结果首页分类条空着，看起来就是「又不行了」。
+#       处置：① 主请求内容无效（HTML / 解析出 null / 分类为空）也走降级换 http；
+#             ② 降级成功后记住这个源走 http，下次直接 http，不再白等一遍挑战；
+#             ③ 降级那一路同样校验内容，别把空结果当成功缓存起来。
+# ============================================================================
+
+
+def apply_sort_content_check():
+    """U221：type1 首页给出「内容无效」判定并换协议重试 + 记住可用协议。"""
+    L = chr(10)
+    p = jp('app/src/main/java/com/github/tvbox/osc/viewmodel/SourceViewModel.java')
+    t = read_text(p)
+    if 'tkU221' in t:
+        log('  = 首页内容校验已在（幂等跳过）')
+        return
+
+    # ① 协议记忆 + 取有效 URL
+    a1 = '    private boolean tkDegradeSort(String sourceKey, SourceBean sb, int type) {'
+    if t.count(a1) != 1:
+        fail('tkDegradeSort 锚点未命中 %d' % t.count(a1), p)
+    b1 = (
+        '    // tkU221：这个源实际能通的协议。https 被 Cloudflare 挑战的站点记成 http，' + L +
+        '    //          下次进来直接 http，不用每次先撞一遍挑战页。只在运行时记，不改用户配置。' + L +
+        '    private final java.util.Map<String, String> tkProtoMemo = new java.util.concurrent.ConcurrentHashMap<>();' + L +
+        L +
+        '    private String tkSortUrl(String sourceKey, SourceBean sb) {' + L +
+        '        try {' + L +
+        '            String api = sb == null ? null : sb.getApi();' + L +
+        '            if (api == null) return "";' + L +
+        '            String m = tkProtoMemo.get(sourceKey);' + L +
+        '            if (m == null) return api;' + L +
+        '            if ("http".equals(m) && api.startsWith("https://")) return "http://" + api.substring(8);' + L +
+        '            if ("https".equals(m) && api.startsWith("http://")) return "https://" + api.substring(7);' + L +
+        '            return api;' + L +
+        '        } catch (Throwable e) {' + L +
+        '            return sb == null ? "" : sb.getApi();' + L +
+        '        }' + L +
+        '    }' + L +
+        L +
+        '    /** tkU221：type1 的内容有效性判定。返回 true 表示「拿到了能用的分类」。 */' + L +
+        '    private boolean tkSortUsable(AbsSortXml x) {' + L +
+        '        try {' + L +
+        '            return x != null && x.classes != null && x.classes.sortList != null && !x.classes.sortList.isEmpty();' + L +
+        '        } catch (Throwable e) {' + L +
+        '            return false;' + L +
+        '        }' + L +
+        '    }' + L +
+        L +
+        a1)
+    t = t.replace(a1, b1, 1)
+
+    # ② 主请求用「记忆里的协议」
+    a2 = ('            OkGo.<String>get(sourceBean.getApi())' + L +
+          '                    .tag(sourceBean.getKey() + "_sort")')
+    if t.count(a2) != 1:
+        fail('首页请求锚点未命中 %d' % t.count(a2), p)
+    b2 = ('            OkGo.<String>get(tkSortUrl(sourceKey, sourceBean))   // tkU221：优先用上次验证能通的协议' + L +
+          '                    .tag(sourceBean.getKey() + "_sort")')
+    t = t.replace(a2, b2, 1)
+
+    # ③ type1：body 是 HTML（挑战页/错误页）直接按失败处理
+    a3 = ('                                String json = response.body();' + L +
+          '                                sortXml = sortJson(sortResult, json);')
+    if t.count(a3) != 1:
+        fail('type1 body 锚点未命中 %d' % t.count(a3), p)
+    b3 = ('                                String json = response.body();' + L +
+          '                                // tkU221：Cloudflare 挑战页 / 站点错误页都是 200 + HTML，' + L +
+          '                                //          解析出来是空的，看着就是「首页又空了」' + L +
+          '                                if (json != null && json.trim().startsWith("<")) {' + L +
+          '                                    if (tkDegradeSort(sourceKey, ApiConfig.get().getSource(sourceKey), type)) return;' + L +
+          '                                    postSortResult(sourceKey, null);' + L +
+          '                                    return;' + L +
+          '                                }' + L +
+          '                                sortXml = sortJson(sortResult, json);')
+    t = t.replace(a3, b3, 1)
+
+    # ④ 解析出来但分类为空：也换协议再要一次
+    a4 = ('                            attachSortSource(sourceKey, sortXml);' + L +
+          '                            if (sortXml != null && Hawk.get(HawkConfig.HOME_REC, HawkConfig.DEFAULT_HOME_REC) == 1 && sortXml.list != null && sortXml.list.videoList != null && sortXml.list.videoList.size() > 0) {')
+    if t.count(a4) != 1:
+        fail('onSuccess 空分类锚点未命中 %d' % t.count(a4), p)
+    b4 = ('                            attachSortSource(sourceKey, sortXml);' + L +
+          '                            // tkU221：请求成功但没分类 —— 换协议再要一次，别急着把首页置空' + L +
+          '                            if (!tkSortUsable(sortXml)) {' + L +
+          '                                if (tkDegradeSort(sourceKey, ApiConfig.get().getSource(sourceKey), type)) return;' + L +
+          '                            }' + L +
+          '                            if (sortXml != null && Hawk.get(HawkConfig.HOME_REC, HawkConfig.DEFAULT_HOME_REC) == 1 && sortXml.list != null && sortXml.list.videoList != null && sortXml.list.videoList.size() > 0) {')
+    t = t.replace(a4, b4, 1)
+
+    # ⑤ 降级那一路：内容可用才记协议，空结果别当成功
+    a5 = ('                            if (x != null) {' + L +
+          '                                try { attachSortSource(sourceKey, x); } catch (Throwable ignored) {' + L +
+          '                                }')
+    if t.count(a5) != 1:
+        fail('降级成功锚点未命中 %d' % t.count(a5), p)
+    b5 = ('                            if (tkSortUsable(x)) {   // tkU221：有分类才算这条协议真能用' + L +
+          '                                tkProtoMemo.put(sourceKey, "http");   // tkU221：记住 http，下次直接走它' + L +
+          '                                try { attachSortSource(sourceKey, x); } catch (Throwable ignored) {' + L +
+          '                                }')
+    t = t.replace(a5, b5, 1)
+
+    # ⑥ 降级失败：把记忆清掉，别把源永久钉在 http 上
+    a6 = ('                            } else {' + L +
+          '                                postSortResult(sourceKey, null);' + L +
+          '                            }' + L +
+          '                        }' + L +
+          L +
+          '                        @Override' + L +
+          '                        public void onError(Response<String> response) {' + L +
+          '                            postSortResult(sourceKey, null);' + L +
+          '                        }' + L +
+          '                    });' + L +
+          '            return true;')
+    if t.count(a6) != 1:
+        fail('降级失败锚点未命中 %d' % t.count(a6), p)
+    b6 = ('                            } else {' + L +
+          '                                tkProtoMemo.remove(sourceKey);   // tkU221：http 也不行，清掉记忆下次重新探' + L +
+          '                                postSortResult(sourceKey, null);' + L +
+          '                            }' + L +
+          '                        }' + L +
+          L +
+          '                        @Override' + L +
+          '                        public void onError(Response<String> response) {' + L +
+          '                            tkProtoMemo.remove(sourceKey);   // tkU221' + L +
+          '                            postSortResult(sourceKey, null);' + L +
+          '                        }' + L +
+          '                    });' + L +
+          '            return true;')
+    t = t.replace(a6, b6, 1)
+
+    write_text(p, t)
+    log('  + 首页 type0/1：HTML/空分类也算失败 → 自动换协议重试并记住能用哪个')
+
+
+# ============================================================================
+# U222：复检发现的两处收尾（都很小，但不修会慢慢积累）
+#   ① MPVLib 的观察者是静态 List，addObserver 直接 List.add 不去重、removeObserver 只摘一个。
+#      initPlayer 每次复用都会 add，而 release 里摘除被包在 mInited && sLibAlive 判断内，
+#      native 已销毁时就会漏摘 → 切集几十次后列表里堆一串指向已释放对象的观察者，
+#      每次属性更新都要遍历它们，表现为「用久了变钝」。
+#   ② U221 的「分类为空就换协议」对 type0（XML）也生效，但 XML 站本来就有只回列表不回分类的，
+#      会给它们凭空多加一次请求。校验只留 type1。
+# ============================================================================
+
+
+def apply_observer_leak_fix():
+    """U222：MPV 观察者不再累积。"""
+    L = chr(10)
+    p = jp('app/src/main/java/com/github/tvbox/osc/player/MpvKernelPlayer.java')
+    t = read_text(p)
+    if 'tkU222' in t:
+        log('  = 观察者清理已在（幂等跳过）')
+        return
+
+    # release：无条件摘观察者（纯 Java List 操作，native 死没死都能做）
+    a1 = ('        mReleased = true;' + L +
+          '        mMain.removeCallbacks(mStartTimeout);' + L +
+          '        stopTick();' + L +
+          '        try {' + L +
+          '            if (mInited && sLibAlive) {   // tkU220：native 已销毁时这里什么都不做' + L +
+          '                MPVLib.removeObserver(this);')
+    if t.count(a1) != 1:
+        fail('release 观察者锚点未命中 %d' % t.count(a1), p)
+    b1 = ('        mReleased = true;' + L +
+          '        mMain.removeCallbacks(mStartTimeout);' + L +
+          '        stopTick();' + L +
+          '        try {' + L +
+          '            // tkU222：摘观察者只是操作 Java 静态 List，native 在不在都要摘。' + L +
+          '            //          原来包在 if 里，native 先没的时候会漏摘，观察者越积越多' + L +
+          '            MPVLib.removeObserver(this);' + L +
+          '        } catch (Throwable ignored) {' + L +
+          '        }' + L +
+          '        try {' + L +
+          '            if (mInited && sLibAlive) {   // tkU220：native 已销毁时这里什么都不做')
+    t = t.replace(a1, b1, 1)
+
+    # initPlayer 两处 add 之前先摘一次，保证同一实例只挂一个观察者
+    n = t.count('                MPVLib.addObserver(this);' + L)
+    if n != 1:
+        fail('复用分支 addObserver 锚点异常 %d' % n, p)
+    t = t.replace('                MPVLib.addObserver(this);' + L,
+                  '                MPVLib.removeObserver(this);   // tkU222：先摘再挂，避免同一实例重复占位' + L +
+                  '                MPVLib.addObserver(this);' + L, 1)
+
+    n2 = t.count('            MPVLib.addObserver(this);' + L + '            startTick();')
+    if n2 != 1:
+        fail('新建分支 addObserver 锚点异常 %d' % n2, p)
+    t = t.replace('            MPVLib.addObserver(this);' + L + '            startTick();',
+                  '            MPVLib.removeObserver(this);   // tkU222' + L +
+                  '            MPVLib.addObserver(this);' + L +
+                  '            startTick();', 1)
+
+    write_text(p, t)
+    log('  + MPV 观察者：release 无条件摘除、init 前先摘再挂（不再随切集累积）')
+
+    # ③ 空分类换协议只对 type1
+    p2 = jp('app/src/main/java/com/github/tvbox/osc/viewmodel/SourceViewModel.java')
+    t2 = read_text(p2)
+    if 'tkU222' in t2:
+        log('  = type1 限定已在（幂等跳过）')
+        return
+    a3 = '                            if (!tkSortUsable(sortXml)) {'
+    if t2.count(a3) != 1:
+        fail('空分类校验锚点未命中 %d' % t2.count(a3), p2)
+    t2 = t2.replace(a3, '                            if (type == 1 && !tkSortUsable(sortXml)) {   // tkU222：只管 type1，XML 站不折腾', 1)
+    write_text(p2, t2)
+    log('  + 首页空分类换协议：限定 type1，type0 的 XML 站保持原样')
+
+
+# ============================================================================
+# U223：把「替某个源做决定」的东西从骨架里摘掉，只留无状态的通用容错
+#   用户的原则：App 只当骨架，源由他自己维护；骨架要能包容各种源的怪返回，
+#   但不能针对某个站记状态、替它选协议。
+#
+#   ① 摘掉 tkProtoMemo / tkSortUrl —— 这是按 sourceKey 记住「这个源走 http」，
+#      属于替源做长期决定，跨会话还在记忆里，方向错了，撤掉。
+#   ② tkSortDegraded 是 static HashSet，一个接口降过一次协议就终身不再降
+#      ——「第一次好了，之后再进首页又空了」正是这个。改成 15 秒时间窗防抖：
+#      只挡并发风暴，过了就允许重新协商，骨架每次自己适应。
+#   ③ 换协议也失败时，如果本地还有上次的分类就继续用，别把首页清成白板
+#      （源抖动不该表现为「App 坏了」）。
+# ============================================================================
+
+
+def apply_skeleton_neutral_protocol():
+    """U223：协议协商回退成全通用、无记忆、每次自适应。"""
+    L = chr(10)
+    p = jp('app/src/main/java/com/github/tvbox/osc/viewmodel/SourceViewModel.java')
+    t = read_text(p)
+    if 'tkU223' in t:
+        log('  = 通用协议协商已在（幂等跳过）')
+        return
+
+    # ① 撤掉按源记忆协议
+    a1 = ('    // tkU221：这个源实际能通的协议。https 被 Cloudflare 挑战的站点记成 http，' + L +
+          '    //          下次进来直接 http，不用每次先撞一遍挑战页。只在运行时记，不改用户配置。' + L +
+          '    private final java.util.Map<String, String> tkProtoMemo = new java.util.concurrent.ConcurrentHashMap<>();' + L +
+          L +
+          '    private String tkSortUrl(String sourceKey, SourceBean sb) {' + L +
+          '        try {' + L +
+          '            String api = sb == null ? null : sb.getApi();' + L +
+          '            if (api == null) return "";' + L +
+          '            String m = tkProtoMemo.get(sourceKey);' + L +
+          '            if (m == null) return api;' + L +
+          '            if ("http".equals(m) && api.startsWith("https://")) return "http://" + api.substring(8);' + L +
+          '            if ("https".equals(m) && api.startsWith("http://")) return "https://" + api.substring(7);' + L +
+          '            return api;' + L +
+          '        } catch (Throwable e) {' + L +
+          '            return sb == null ? "" : sb.getApi();' + L +
+          '        }' + L +
+          '    }' + L +
+          L)
+    if t.count(a1) != 1:
+        fail('per-source 记忆锚点未命中 %d' % t.count(a1), p)
+    t = t.replace(a1, '', 1)
+
+    # 请求回到用源自己的 api，骨架不替它选
+    a2 = '            OkGo.<String>get(tkSortUrl(sourceKey, sourceBean))   // tkU221：优先用上次验证能通的协议'
+    if t.count(a2) != 1:
+        fail('请求 url 锚点未命中 %d' % t.count(a2), p)
+    t = t.replace(a2, '            OkGo.<String>get(sourceBean.getApi())', 1)
+
+    # 去掉写入/清除记忆的三处
+    for a3 in ('                                tkProtoMemo.put(sourceKey, "http");   // tkU221：记住 http，下次直接走它' + L,
+               '                                tkProtoMemo.remove(sourceKey);   // tkU221：http 也不行，清掉记忆下次重新探' + L,
+               '                            tkProtoMemo.remove(sourceKey);   // tkU221' + L):
+        if t.count(a3) != 1:
+            fail('记忆写入锚点未命中 %d' % t.count(a3), p)
+        t = t.replace(a3, '', 1)
+
+    # ② 降级标记：永久 HashSet → 15 秒时间窗
+    a4 = ('    // tkU216sort：接口源首页失败 → 换 http 再要一次（只换协议，其余流程不变）' + L +
+          '    private static final java.util.HashSet<String> tkSortDegraded = new java.util.HashSet<>();')
+    if t.count(a4) != 1:
+        fail('降级标记锚点未命中 %d' % t.count(a4), p)
+    b4 = ('    // tkU216sort：接口源首页失败 → 换协议再要一次（只换协议，其余流程不变）' + L +
+          '    // tkU223：原来用永久 HashSet，一个接口降过一次就终身不再降 ——' + L +
+          '    //          「第一次好了、之后再进又空」就是它。改成 15 秒时间窗：只挡并发风暴，' + L +
+          '    //          过了就允许重新协商，骨架对每个源每次自己试。' + L +
+          '    private static final java.util.Map<String, Long> tkSortDegraded = new java.util.concurrent.ConcurrentHashMap<>();')
+    t = t.replace(a4, b4, 1)
+
+    a5 = '            if (!tkSortDegraded.add(api)) return false;'
+    if t.count(a5) != 1:
+        fail('降级去抖锚点未命中 %d' % t.count(a5), p)
+    b5 = ('            long tkNow = System.currentTimeMillis();' + L +
+          '            Long tkLast = tkSortDegraded.get(api);' + L +
+          '            if (tkLast != null && tkNow - tkLast < 15000L) return false;   // tkU223：15 秒内已换过，别重复打' + L +
+          '            tkSortDegraded.put(api, tkNow);')
+    t = t.replace(a5, b5, 1)
+
+    # ③ 换协议也失败：有旧分类就留着，别把首页刷成白板
+    a6 = ('                            } else {' + L +
+          '                                postSortResult(sourceKey, null);' + L +
+          '                            }' + L +
+          '                        }' + L +
+          L +
+          '                        @Override' + L +
+          '                        public void onError(Response<String> response) {' + L +
+          '                            postSortResult(sourceKey, null);' + L +
+          '                        }' + L +
+          '                    });' + L +
+          '            return true;')
+    if t.count(a6) != 1:
+        fail('降级失败锚点未命中 %d' % t.count(a6), p)
+    b6 = ('                            } else {' + L +
+          '                                // tkU223：这条协议也不行 —— 本地还有上次的分类就继续用它，' + L +
+          '                                //          源抖一下不该让首页变白板' + L +
+          '                                tkPostSortFallback(sourceKey);' + L +
+          '                            }' + L +
+          '                        }' + L +
+          L +
+          '                        @Override' + L +
+          '                        public void onError(Response<String> response) {' + L +
+          '                            tkPostSortFallback(sourceKey);   // tkU223' + L +
+          '                        }' + L +
+          '                    });' + L +
+          '            return true;')
+    t = t.replace(a6, b6, 1)
+
+    # 兜底方法：有可用缓存就发缓存，没有才置空
+    a7 = '    private boolean tkDegradeSort(String sourceKey, SourceBean sb, int type) {'
+    if t.count(a7) != 1:
+        fail('tkDegradeSort 锚点未命中 %d' % t.count(a7), p)
+    b7 = ('    /** tkU223：首页拿不到数据时的收尾 —— 有上次的分类就继续用，没有才置空。 */' + L +
+          '    private void tkPostSortFallback(String sourceKey) {' + L +
+          '        try {' + L +
+          '            AbsSortXml tkKeep = sortCache.get(sourceKey);' + L +
+          '            if (tkKeep != null && tkKeep.classes != null && tkKeep.classes.sortList != null' + L +
+          '                    && !tkKeep.classes.sortList.isEmpty()) {' + L +
+          '                postSortResult(sourceKey, tkKeep);' + L +
+          '                return;' + L +
+          '            }' + L +
+          '        } catch (Throwable ignored) {' + L +
+          '        }' + L +
+          '        postSortResult(sourceKey, null);' + L +
+          '    }' + L +
+          L +
+          a7)
+    t = t.replace(a7, b7, 1)
+
+
+    # ④ 解析彻底失败时，type0 的 XML 站也走同一条协商（骨架不按接口格式区别对待）
+    a8 = '                            if (type == 1 && !tkSortUsable(sortXml)) {   // tkU222：只管 type1，XML 站不折腾'
+    if t.count(a8) != 1:
+        fail('空分类校验锚点未命中 %d' % t.count(a8), p)
+    b8 = ('                            // tkU223：JSON 站（type1）看分类空不空；XML 站（type0）只看解析是否彻底失败，' + L +
+          '                            //          有些 XML 站本来只回列表不回分类，不能因此判它坏' + L +
+          '                            boolean tkSortBad = (sortXml == null) || (type == 1 && !tkSortUsable(sortXml));' + L +
+          '                            if (tkSortBad) {')
+    t = t.replace(a8, b8, 1)
+
+    write_text(p, t)
+    log('  + 骨架协议协商：去掉按源记忆、降级防抖改 15 秒时间窗、失败时有缓存不清首页')
 
 
 def _step(name, fn):
@@ -8829,6 +11792,6075 @@ def _self_fingerprint():
         return VER
 
 
+def apply_play_stability():
+    """U175：修「直播→点播→切第二个影片没画面」「返回再进播放页闪退」。
+    根因两处，都是早前补丁叠出来的：
+    ① renderType 被统一改成 SurfaceView。MPV 在 surface 销毁后仍往已释放的 surface 送帧，
+       第二次起播拿不到 surface → 黑屏；surface 生命周期错位还会 native 崩溃（闪退）。
+    ② 「自动」内核按影片记 tkAuto=mpv 写进 mVodInfo.playerCfg 持久化，
+       某集 EXO 失败过一次，这个影片以后每次进来都直接走 MPV —— 配上面①就是必黑。
+    处置：渲染回 TextureView（与上游一致）；「自动」固定等于 EXO，不再自动降级、不再记忆。
+    MPV 仍可从菜单手动选，功能不删。"""
+    L = chr(10)
+    ph = jp('app/src/main/java/com/github/tvbox/osc/util/PlayerHelper.java')
+    t = read_text(ph)
+
+    a1 = '        renderType = 1;   // tk：U167 渲染层统一 SurfaceView（硬解直出：画面更锐、开销更低；亮度/手势/比例仍与 EXO 一致）'
+    b1 = '        renderType = 0;   // tk：U175 回 TextureView：SurfaceView 下 MPV 会往已销毁 surface 送帧 → 第二个无画面/返回闪退'
+    if 'tk：U175 回 TextureView' in t:
+        log('  = 渲染层已在 TextureView（幂等跳过）')
+    elif a1 in t:
+        t = t.replace(a1, b1, 1)
+        log('  + 渲染层 SurfaceView → TextureView')
+    else:
+        fail('渲染层锚点未命中（U167 那行不在了）', ph)
+
+    a2 = ('        if (playerType == 4) {   // tk：自动 = 先 EXO，这条源退过一次 MPV 就直接 MPV' + L +
+          '            boolean tkToMpv = playerCfg != null && "mpv".equals(playerCfg.optString("tkAuto", ""));' + L +
+          '            playerType = tkToMpv ? 3 : 2;' + L +
+          '        }')
+    b2 = '        if (playerType == 4) playerType = 2;   // tk：U175 自动 = EXO（不再按影片记 tkAuto，免得下次进来直接黑屏）'
+    if 'tk：U175 自动 = EXO' in t:
+        log('  = 自动内核已固定 EXO（幂等跳过）')
+    elif a2 in t:
+        t = t.replace(a2, b2, 1)
+        log('  + 自动内核：取消 tkAuto 记忆')
+    else:
+        fail('自动内核锚点未命中', ph)
+
+    write_text(ph, t)
+
+    pf = jp('app/src/main/java/com/github/tvbox/osc/ui/fragment/PlayFragment.java')
+    t = read_text(pf)
+    a3 = '    private boolean tkAutoEngineSwitch(String err) {'
+    b3 = ('    private boolean tkAutoEngineSwitch(String err) {' + L +
+          '        if (true) return false;   // tk：U175 关掉自动降级 —— 它会往影片配置写 tkAuto=mpv 并跟着影片持久化' + L)
+    if 'tk：U175 关掉自动降级' in t:
+        log('  = 自动降级已关闭（幂等跳过）')
+    elif a3 in t:
+        t = t.replace(a3, b3, 1)
+        log('  + 自动降级入口关闭')
+    else:
+        fail('tkAutoEngineSwitch 锚点未命中', pf)
+    write_text(pf, t)
+
+
+def apply_upstream_data_restore():
+    """U176：把数据链路打回上游 —— 用户报「影视源接口主页都不显示」。
+    查下来三处是我自己改坏的，全部直接伤到「源能不能加载出来」：
+    ① OkHttp 连接超时被我砍成 10 秒。慢源/慢线路握手+TLS 根本走不完，请求成片失败 → 源列表空。
+    ② ApiConfig 的 doh 段被我删了 if(has("doh")) 分支，只剩半截 else：DOH_URL 该清零时没清，
+       和 DOH_JSON 对不上，DNS 配置前后不一致。
+    ③ 订阅里的 rules（播放规则）被我塞进「去广告开关」里，开关默认关 → 一条规则都不解析，
+       嗅探/解析自然大面积失败。
+    另外内置 DoH 列表把 360 换成了 Cloudflare/Google（国内多半不通），以及启动就联网拉规则。
+    全部回上游：超时 30s、doh 段原样、rules 无条件解析、DoH 列表回腾讯/阿里/360、去掉启动请求。"""
+    L = chr(10)
+
+    # ① 连接超时 10s → 30s（上游值）
+    p = jp('app/src/main/java/com/github/catvod/net/OkHttp.java')
+    t = read_text(p)
+    a = '    private static final long CONNECT_TIMEOUT = TimeUnit.SECONDS.toMillis(10);'
+    b = '    private static final long CONNECT_TIMEOUT = TimeUnit.SECONDS.toMillis(30);   // tk：U176 回上游 30s（10s 让慢源大面积连不上）'
+    if 'U176 回上游 30s' in t:
+        log('  = 连接超时已是 30s（幂等跳过）')
+    elif a in t:
+        t = t.replace(a, b, 1)
+        log('  + 连接超时 10s → 30s')
+    else:
+        fail('OkHttp CONNECT_TIMEOUT 锚点未命中', p)
+    write_text(p, t)
+
+    # ② ApiConfig：doh 段回上游 + rules 无条件解析
+    p = jp('app/src/main/java/com/github/tvbox/osc/api/ApiConfig.java')
+    t = read_text(p)
+
+    a = ('        //video parse rule for host' + L +
+         '        if (Hawk.get(HawkConfig.M3U8_PURIFY, false)) {')
+    b = ('        //video parse rule for host' + L +
+         '        if (true) {   // tk：U176 回上游：播放规则不再挂在去广告开关上，开关关着也必须解析')
+    if 'U176 回上游：播放规则不再挂在去广告开关上' in t:
+        log('  = 播放规则已回上游（幂等跳过）')
+    elif a in t:
+        t = t.replace(a, b, 1)
+        log('  + 播放规则：无条件解析（原来被去广告开关误锁）')
+    else:
+        fail('rules 段锚点未命中', p)
+
+    a = ('        // 安全DNS以内置列表为准（腾讯/阿里 + Cloudflare/Google）；订阅 doh 不再覆盖、' + L +
+         '        // 也不再把它重置成"关闭"' + L +
+         '        if (!infoJson.has("doh")) {' + L +
+         '            Hawk.put(HawkConfig.DOH_JSON,"");' + L +
+         '        }')
+    b = ('        if (infoJson.has("doh")) {' + L +
+         '            String doh_json = infoJson.getAsJsonArray("doh").toString();' + L +
+         '            if(!Hawk.get(HawkConfig.DOH_JSON, "").equals(doh_json)){' + L +
+         '                Hawk.put(HawkConfig.DOH_URL, 0);' + L +
+         '                Hawk.put(HawkConfig.DOH_JSON,doh_json);' + L +
+         '            }' + L +
+         '        }else {' + L +
+         '            Hawk.put(HawkConfig.DOH_URL,0);' + L +
+         '            Hawk.put(HawkConfig.DOH_JSON,"");' + L +
+         '        }')
+    if a in t:
+        t = t.replace(a, b, 1)
+        log('  + DOH 段回上游（补回被删的 has("doh") 分支）')
+    elif 'if (infoJson.has("doh")) {' + L + '            String doh_json' in t:
+        log('  = DOH 段已是上游原样（幂等跳过）')
+    else:
+        fail('DOH 段锚点未命中', p)
+    write_text(p, t)
+
+    # ③ 内置 DoH 列表回 360（Cloudflare/Google 国内多为不通）
+    p = jp('app/src/main/java/com/github/tvbox/osc/util/OkGoHelper.java')
+    t = read_text(p)
+    lines = t.split(L)
+    out = []
+    done = False
+    for ln in lines:
+        if 'Cloudflare' in ln and 'dns-query' in ln:
+            out.append('            + "{\\"name\\": \\"360\\", \\"url\\": \\"https://doh.360.cn/dns-query\\"}"')
+            done = True
+            continue
+        if 'dns.google' in ln:
+            continue
+        out.append(ln)
+    t2 = L.join(out)
+    if t2 == t:
+        log('  = 内置 DoH 列表无 Cloudflare/Google（幂等跳过）')
+    else:
+        write_text(p, t2)
+        log('  + 内置 DoH 列表回腾讯/阿里/360')
+
+    # ④ 去掉启动即联网拉规则
+    p = jp('app/src/main/java/com/github/tvbox/osc/base/App.java')
+    t = read_text(p)
+    a = '        com.github.tvbox.osc.util.AdRuleUpdater.autoUpdate();'
+    b = '        // tk：U176 去掉启动即联网拉规则（去广告默认关，不该有任何后台请求）'
+    if 'U176 去掉启动即联网拉规则' in t:
+        log('  = 启动拉规则已去掉（幂等跳过）')
+    elif a in t:
+        t = t.replace(a, b, 1)
+        log('  + 去掉启动即联网拉规则')
+    else:
+        fail('App autoUpdate 锚点未命中', p)
+    write_text(p, t)
+
+
+def apply_upstream_defaults():
+    """U177：弹幕不出字 + 起播被判死太早，全部回上游默认。
+    ① 弹幕总开关默认被改成 false，用户在 App 里从没手动开过 → 弹幕层根本不出现。
+    ② 「换包清配置」把 danmu_api（弹幕接口地址）也清掉了，接口没了自然一条弹幕都拉不到。
+    ③ 起播兜底从上游 20 秒压到 15 秒，慢源 15 秒没出图就判死、换线或报错；
+       解析取址也被人为拉长到 18 秒。两处都回上游值。"""
+    L = chr(10)
+
+    # ① 弹幕默认开
+    p = jp('app/src/main/java/com/github/tvbox/osc/util/DanmuHelper.java')
+    t = read_text(p)
+    a = '        return Hawk.get(HawkConfig.DANMU_OPEN, false); /* tkDanmuOff：默认关 */'
+    b = '        return Hawk.get(HawkConfig.DANMU_OPEN, true);   // tk：U177 回上游默认开（默认关 = 弹幕不出字）'
+    if 'U177 回上游默认开' in t:
+        log('  = 弹幕默认开已是上游值（幂等跳过）')
+    elif a in t:
+        t = t.replace(a, b, 1)
+        log('  + 弹幕总开关回上游默认：开')
+    else:
+        fail('DanmuHelper isOpen 锚点未命中', p)
+    write_text(p, t)
+
+    # ② 换包清配置：不再动用户设置
+    p = jp('app/src/main/java/com/github/tvbox/osc/base/App.java')
+    t = read_text(p)
+    a = ('            String[] keys = {"doh_url", "doh_json", "m3u8_purify",' + L +
+         '                    "show_preview", "parse_webview", "parse_default", "auto_switch_line",' + L +
+         '                    "subtitle_text_size", "subtitle_time_delay", "subtitle_exo_scale",' + L +
+         '                    "subtitle_exo_position", "danmu_open", "danmu_max_line", "danmu_speed",' + L +
+         '                    "danmu_alpha", "danmu_size_scale", "danmu_random_color", "danmu_api",' + L +
+         '                    "live_show_net_speed", "live_show_resolution", "live_show_time", "screen_display"};')
+    b = ('            String[] keys = {};   // tk：U177 一个用户设置都不清（连 danmu_api 都被清掉过，弹幕就没接口了）')
+    if 'U177 一个用户设置都不清' in t:
+        log('  = 换包清配置已停手（幂等跳过）')
+    elif a in t:
+        t = t.replace(a, b, 1)
+        log('  + 换包不再清用户设置（弹幕/字幕/显示/DNS 全部保留）')
+    else:
+        fail('App tkWipeOnNewBuild keys 锚点未命中', p)
+    write_text(p, t)
+
+    # ③ 起播/解析超时回上游
+    p = jp('app/src/main/java/com/github/tvbox/osc/ui/fragment/PlayFragment.java')
+    t = read_text(p)
+    pairs = [('private static final long RESOLVE_PLAY_URL_TIMEOUT_MS = 18 * 1000L;',
+              'private static final long RESOLVE_PLAY_URL_TIMEOUT_MS = 15 * 1000L;   // tk：U177 回上游'),
+             ('private static final long SWITCH_LINE_PLAY_TIMEOUT_MS = 15 * 1000L;',
+              'private static final long SWITCH_LINE_PLAY_TIMEOUT_MS = 22 * 1000L;   // tk：U177 回上游（15s 判死太早）')]
+    hit = 0
+    for a, b in pairs:
+        if b in t:
+            hit += 1
+            continue
+        if a in t:
+            t = t.replace(a, b, 1)
+            hit += 1
+            log('  + 超时回上游：' + a.split('=')[0].strip())
+        else:
+            fail('超时常量锚点未命中：' + a, p)
+    write_text(p, t)
+
+
+def apply_home_sort_stuck():
+    """U178：首页只有「主页」、没有分类标签 —— 真凶是我 U124 加的 skipNextUpdate 只修了一半。
+    链路：某次加载失败 → refreshEmpty() 把 skipNextUpdate 置 true 并清空分类排 →
+    下一次真实数据回来，onChanged 开头命中 if(skipNextUpdate){ skipNextUpdate=false; return; }
+    → 这条真实数据被整条吞掉，分类排永远停在「主页」。
+    U124 只在「切源」事件里清了标记，重新加载/重试这条路没清，所以照旧被吞。
+    处置：只有空结果(absXml==null)才吞；真实数据一律照常刷新。
+    另外把那条「该源没返回分类」的 Toast 摘掉 —— 它本身也会误报，用户看到就以为是新故障。"""
+    L = chr(10)
+    p = jp('app/src/main/java/com/github/tvbox/osc/ui/activity/HomeActivity.java')
+    t = read_text(p)
+
+    a = ('                if (skipNextUpdate) {' + L +
+         '                    skipNextUpdate = false;' + L +
+         '                    return;' + L +
+         '                }')
+    b = ('                if (skipNextUpdate) {' + L +
+         '                    skipNextUpdate = false;' + L +
+         '                    if (absXml == null) return;   // tk：U178 只有空结果才吞，真实数据到了必须刷新分类排' + L +
+         '                }')
+    if 'tk：U178 只有空结果才吞' in t:
+        log('  = 分类被吞的判据已是新版（幂等跳过）')
+    elif a in t:
+        t = t.replace(a, b, 1)
+        log('  + 真实数据不再被 skipNextUpdate 吞掉')
+    else:
+        fail('HomeActivity skipNextUpdate 锚点未命中', p)
+
+    call = '                tkEnsureSort(newSortData);' + L
+    if call in t:
+        t = t.replace(call, '', 1)
+        log('  + 摘掉 tkEnsureSort 调用')
+
+    meth_a = ('    // tk：该源一条分类都没返回时，不造假分类，直接说清楚（U124）' + L +
+              '    private static boolean tkSortTipShown = false;' + L +
+              '    private void tkEnsureSort(java.util.List<com.github.tvbox.osc.bean.MovieSort.SortData> d) {' + L)
+    if meth_a in t:
+        i = t.find(meth_a)
+        j = t.find('    }' + L, i)
+        # 方法体里有多层 }，从方法签名往后找第一个 "        }" 之后紧跟的 "    }"
+        k = t.find('        } catch (Throwable ignored) {' + L + '        }' + L + '    }', i)
+        if k < 0:
+            fail('tkEnsureSort 方法体收尾未命中', p)
+        k += len('        } catch (Throwable ignored) {' + L + '        }' + L + '    }' + L)
+        t = t[:i] + t[k:]
+        log('  + 摘掉 tkEnsureSort 方法本体（含那条 Toast）')
+
+    write_text(p, t)
+
+
+def apply_sort_diagnose():
+    """U179：分类标签还是不显示 —— 不再猜，把真实数据摊到屏幕上。
+    分类排只有「主页」时，在顶部片名后面补一小段：源名 · 分类N/内容M
+      N = -1 → 这个源压根没返回数据（请求失败：爬虫没就绪 / 网络 / 超时）
+      N =  0 → 请求成功、内容也拿到 M 条，但源自己没给分类
+    这样一眼就能分清是「取不到」还是「源没给」，不用再来回猜。"""
+    L = chr(10)
+    p = jp('app/src/main/java/com/github/tvbox/osc/ui/activity/HomeActivity.java')
+    t = read_text(p)
+
+    a = ('                if (home != null && home.getName() != null && !home.getName().isEmpty()) tvName.setText(home.getName());' + L +
+         '                tvName.clearAnimation();' + L +
+         '                homeSortLoading = false;')
+    b = ('                if (home != null && home.getName() != null && !home.getName().isEmpty()) tvName.setText(home.getName());' + L +
+         '                if (newSortData != null && newSortData.size() <= 1) {' + L +
+         '                    // tk：U179 诊断 —— 分类排只剩「主页」时把真实条数显示出来' + L +
+         '                    int tkCls = (absXml == null || absXml.classes == null || absXml.classes.sortList == null) ? -1 : absXml.classes.sortList.size();' + L +
+         '                    int tkLst = (absXml == null || absXml.videoList == null) ? -1 : absXml.videoList.size();' + L +
+         '                    String tkNm = (home == null || home.getName() == null) ? "" : home.getName();' + L +
+         '                    tvName.setText(tkNm + " · 分类" + tkCls + "/内容" + tkLst);' + L +
+         '                }' + L +
+         '                tvName.clearAnimation();' + L +
+         '                homeSortLoading = false;')
+    if 'tk：U179 诊断' in t:
+        log('  = 诊断已就位（幂等跳过）')
+    elif a in t:
+        t = t.replace(a, b, 1)
+        log('  + 分类为空时顶部显示「源名 · 分类N/内容M」')
+    else:
+        fail('HomeActivity 诊断锚点未命中', p)
+    write_text(p, t)
+
+
+def apply_hide_source():
+    """U184：对齐 takagen99 的 hide 语义 —— hide=1 的源不当首页、不进默认选择。
+    起因：订阅里第一条常是被 hide=1 标记的公告/备用条目，q 版没有 hide 概念，
+    启动时会把它当成首页源，接口返回空 -> 首页只剩「主页」。"""
+    sb = jp('app/src/main/java/com/github/tvbox/osc/bean/SourceBean.java')
+    t = read_text(sb)
+    a0 = '    private String style; // 展示风格'
+    b0 = a0 + '\n    private int hide; // 1=在选择列表里隐藏、不当首页源（对齐 takagen99）'
+    if 'private int hide;' not in t:
+        assert t.count(a0) == 1, 'SourceBean style 锚点未命中'
+        t = t.replace(a0, b0, 1)
+        acc = ('\n    public int getHide() {'
+               '\n        return hide;'
+               '\n    }\n'
+               '\n    public void setHide(int hide) {'
+               '\n        this.hide = hide;'
+               '\n    }\n')
+        tail = '    public String getStyle() {'
+        assert t.count(tail) == 1, 'getStyle 锚点未命中'
+        t = t.replace(tail, acc + '\n' + tail, 1)
+        log('  + SourceBean.hide 字段与读写')
+    write_text(sb, t)
+
+    ac = jp('app/src/main/java/com/github/tvbox/osc/api/ApiConfig.java')
+    c = read_text(ac)
+    a1 = '            if (firstSite == null) firstSite = sb;'
+    b1 = '            sb.setHide(DefaultConfig.safeJsonInt(obj, "hide", 0));   // tk：U184\n            if (firstSite == null && sb.getHide() == 0) firstSite = sb;'
+    if 'sb.setHide(' not in c:
+        assert c.count(a1) == 1, 'firstSite 锚点未命中'
+        c = c.replace(a1, b1, 1)
+        log('  + 解析 hide 字段；首个站点只收 hide=0')
+    a2 = '            if (sh == null) {'
+    b2 = '            if (sh == null || sh.getHide() == 1) {   // tk：U184 隐藏源不当首页'
+    if 'sh.getHide() == 1' not in c:
+        assert c.count(a2) == 1, 'sh==null 锚点未命中'
+        c = c.replace(a2, b2, 1)
+        log('  + 首页源不会是 hide=1 的条目')
+    write_text(ac, c)
+
+
+def apply_m3u8_adcut():
+    """U185：m3u8 片内广告剔除不再受「去广告」总开关限制 —— 开关关着也执行。
+    现有 M3u8.purify 已有少数派域名判定 + 删除超 50% 自动放弃的安全阀，不会误伤正片。"""
+    p = jp('app/src/main/java/com/github/tvbox/osc/ui/fragment/PlayFragment.java')
+    t = read_text(p)
+    a = """        if (!Hawk.get(HawkConfig.M3U8_PURIFY, false)) {
+            goPlayUrl(url,headers);
+            return;
+        }"""
+    b = """        if (false) {   // tk：U185 片内广告剔除独立于「去广告」总开关，这里恒不短路
+            goPlayUrl(url,headers);
+            return;
+        }"""
+    if 'U185 片内广告剔除独立于' not in t:
+        assert t.count(a) == 1, 'playUrl 开关锚点未命中'
+        t = t.replace(a, b, 1)
+        log('  + m3u8 片内广告剔除：不再被去广告开关短路')
+    write_text(p, t)
+
+
+def apply_file_entry():
+    """U186：底栏补一个「文件」入口 —— 列出手机本地视频，点一条就地播。
+    顺序：设置 → 文件 → 传输；焦点链同步改，遥控器不跳格、不落空。"""
+    p = jp('app/src/main/res/layout/fragment_user.xml')
+    t = read_text(p)
+    if '@+id/tvFile' in t:
+        return
+    # 1 先把原焦点链让出来（此时各只有一处，安全）
+    assert t.count('android:nextFocusRight="@+id/tvTransfer"') == 1, '设置→传输 焦点锚点不唯一'
+    t = t.replace('android:nextFocusRight="@+id/tvTransfer"', 'android:nextFocusRight="@+id/tvFile"', 1)
+    assert t.count('android:nextFocusLeft="@+id/tvSetting"') == 1, '传输→设置 焦点锚点不唯一'
+    t = t.replace('android:nextFocusLeft="@+id/tvSetting"', 'android:nextFocusLeft="@+id/tvFile"', 1)
+    # 2 插「文件」块（设置之后、传输之前）
+    blk = '''            <LinearLayout
+                android:id="@+id/tvFile"
+                android:layout_width="wrap_content"
+                android:layout_height="@dimen/vs_90"
+                android:layout_gravity="center"
+                android:layout_margin="@dimen/vs_5"
+                android:background="@drawable/shape_user_focus"
+                android:focusable="true"
+                android:nextFocusLeft="@+id/tvSetting"
+                android:nextFocusRight="@+id/tvTransfer"
+                android:orientation="horizontal"
+                android:padding="@dimen/vs_14">
+                <ImageView
+                    android:layout_width="@dimen/vs_50"
+                    android:layout_height="@dimen/vs_50"
+                    android:layout_gravity="center"
+                    android:alpha="0.75"
+                    android:src="@drawable/icon_video" />
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_gravity="center"
+                    android:layout_marginLeft="@dimen/vs_10"
+                    android:focusable="false"
+                    android:focusableInTouchMode="false"
+                    android:gravity="center"
+                    android:text="文件"
+                    android:textAlignment="gravity"
+                    android:textColor="@color/color_CCFFFFFF"
+                    android:textSize="@dimen/ts_36" />
+            </LinearLayout>
+
+'''
+    a = '            <LinearLayout\n                android:id="@+id/tvTransfer"'
+    assert t.count(a) == 1, 'tvTransfer 块锚点未命中'
+    t = t.replace(a, blk + a, 1)
+    write_text(p, t)
+    log('  + 底栏「文件」按钮')
+
+    # 3 UserFragment：字段 / 绑定 / 点击 / 焦点
+    p = jp('app/src/main/java/com/github/tvbox/osc/ui/fragment/UserFragment.java')
+    t = read_text(p)
+    if 'tvFile' not in t:
+        a = '    private LinearLayout tvTransfer;'
+        assert t.count(a) == 1, 'UserFragment tvTransfer 字段锚点未命中'
+        t = t.replace(a, a + '\n    private LinearLayout tvFile;', 1)
+        a = '        tvTransfer.setOnFocusChangeListener(focusChangeListener);'
+        assert t.count(a) == 1, 'UserFragment 焦点监听锚点未命中'
+        t = t.replace(a, a + '\n        tvFile = findViewById(R.id.tvFile);\n'
+                             '        tvFile.setOnClickListener(this);\n'
+                             '        tvFile.setOnFocusChangeListener(focusChangeListener);', 1)
+        a = '        } else if (v.getId() == R.id.tvTransfer) {'
+        assert t.count(a) == 1, 'UserFragment 点击分支锚点未命中'
+        t = t.replace(a, '        } else if (v.getId() == R.id.tvFile) {\n'
+                         '            jumpActivity(LocalVideoActivity.class);\n' + a, 1)
+        a = 'import com.github.tvbox.osc.ui.activity.LivePlayActivity;'
+        if a in t:
+            t = t.replace(a, a + '\nimport com.github.tvbox.osc.ui.activity.LocalVideoActivity;', 1)
+        else:
+            a2 = 'import com.github.tvbox.osc.ui.activity.HistoryActivity;'
+            assert t.count(a2) == 1, 'UserFragment import 锚点未命中'
+            t = t.replace(a2, a2 + '\nimport com.github.tvbox.osc.ui.activity.LocalVideoActivity;', 1)
+        write_text(p, t)
+        log('  + UserFragment 绑定「文件」入口')
+
+    # 4 新页面：列表 + 内置播放（用系统 VideoView 直接在页面里播，不走 ACTION_VIEW，没有 FileUri 崩溃面）
+    p = jp('app/src/main/res/layout/activity_local_video.xml')
+    if not os.path.exists(p):
+        write_text(p, '''<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/color_CC000000">
+
+    <ListView
+        android:id="@+id/lvFiles"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:divider="@color/color_33FFFFFF"
+        android:dividerHeight="1px" />
+
+    <TextView
+        android:id="@+id/tvEmpty"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center"
+        android:text="没找到本地视频"
+        android:textColor="@color/color_CCFFFFFF"
+        android:textSize="24sp"
+        android:visibility="gone" />
+
+    <VideoView
+        android:id="@+id/vvPlay"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="gone" />
+</FrameLayout>
+''')
+        log('  + activity_local_video.xml')
+
+    p = jp('app/src/main/java/com/github/tvbox/osc/ui/activity/LocalVideoActivity.java')
+    if not os.path.exists(p):
+        write_text(p, '''package com.github.tvbox.osc.ui.activity;
+
+import android.content.Intent;
+import android.net.Uri;
+import android.os.Environment;
+import android.view.View;
+import android.widget.AdapterView;
+import android.widget.ArrayAdapter;
+import android.widget.ListView;
+import android.widget.TextView;
+import android.widget.VideoView;
+
+import com.github.tvbox.osc.R;
+import com.github.tvbox.osc.base.BaseActivity;
+
+import java.io.File;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.List;
+
+// tk：U186 本地视频浏览 —— 只扫常见目录、限深度与条数，点一条就地播，返回回到列表
+public class LocalVideoActivity extends BaseActivity {
+    private ListView lvFiles;
+    private TextView tvEmpty;
+    private VideoView vvPlay;
+    private final List<File> files = new ArrayList<>();
+    private final List<String> labels = new ArrayList<>();
+
+    private static final String[] EXT = {".mp4", ".mkv", ".avi", ".ts", ".mov", ".flv", ".m4v", ".rmvb", ".wmv"};
+
+    @Override
+    protected int getLayoutResID() { return R.layout.activity_local_video; }
+
+    @Override
+    protected void init() {
+        lvFiles = findViewById(R.id.lvFiles);
+        tvEmpty = findViewById(R.id.tvEmpty);
+        vvPlay = findViewById(R.id.vvPlay);
+        scan();
+        lvFiles.setAdapter(new ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, labels));
+        lvFiles.setOnItemClickListener(new AdapterView.OnItemClickListener() {
+            @Override
+            public void onItemClick(AdapterView<?> parent, View view, int pos, long id) {
+                try {
+                    File f = files.get(pos);
+                    if (!f.exists()) return;
+                    lvFiles.setVisibility(View.GONE);
+                    vvPlay.setVisibility(View.VISIBLE);
+                    vvPlay.setVideoPath(f.getAbsolutePath());
+                    vvPlay.start();
+                } catch (Throwable ignored) {
+                }
+            }
+        });
+        tvEmpty.setVisibility(labels.isEmpty() ? View.VISIBLE : View.GONE);
+    }
+
+    private void scan() {
+        try {
+            File root = Environment.getExternalStorageDirectory();
+            String[] dirs = {"Download", "Movies", "DCIM/Camera", "DCIM", "Pictures", "tvbox", "NZ", "Documents"};
+            for (String d : dirs) {
+                walk(new File(root, d), 0);
+            }
+            walk(root, 0);
+        } catch (Throwable ignored) {
+        }
+        Collections.sort(files, new Comparator<File>() {
+            @Override
+            public int compare(File a, File b) {
+                return Long.compare(b.lastModified(), a.lastModified());
+            }
+        });
+        for (File f : files) {
+            labels.add(f.getName() + "   " + (f.length() / 1048576L) + "MB");
+        }
+    }
+
+    private void walk(File dir, int depth) {
+        if (dir == null || depth > 2 || files.size() >= 400) return;
+        File[] fs = dir.listFiles();
+        if (fs == null) return;
+        for (File f : fs) {
+            if (files.size() >= 400) return;
+            if (f.isDirectory()) {
+                String n = f.getName();
+                if (n.startsWith(".") || n.equals("Android") || n.equals("tencent")) continue;
+                walk(f, depth + 1);
+            } else {
+                String n = f.getName().toLowerCase();
+                for (String e : EXT) {
+                    if (n.endsWith(e) && f.length() > 5242880L) {
+                        files.add(f);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    @Override
+    public void onBackPressed() {
+        try {
+            if (vvPlay != null && vvPlay.getVisibility() == View.VISIBLE) {
+                vvPlay.stopPlayback();
+                vvPlay.setVisibility(View.GONE);
+                lvFiles.setVisibility(View.VISIBLE);
+                return;
+            }
+        } catch (Throwable ignored) {
+        }
+        super.onBackPressed();
+    }
+}
+''')
+        log('  + LocalVideoActivity.java')
+
+    # 5 manifest 注册
+    p = jp('app/src/main/AndroidManifest.xml')
+    t = read_text(p)
+    if 'LocalVideoActivity' not in t:
+        a = '            android:name=".ui.activity.HistoryActivity"'
+        assert t.count(a) == 1, 'manifest HistoryActivity 锚点未命中'
+        i = t.rfind('<activity', 0, t.find(a))
+        j = t.find('/>', t.find(a))
+        assert i > 0 and j > i, 'manifest HistoryActivity 块边界未找到'
+        blk = t[i:j + 2].replace('.ui.activity.HistoryActivity', '.ui.activity.LocalVideoActivity')
+        t = t[:j + 2] + '\n        ' + blk + t[j + 2:]
+        write_text(p, t)
+        log('  + manifest 注册 LocalVideoActivity')
+
+
+def apply_res_probe():
+    """U186：起播 4 秒后读一次真实视频分辨率，按「源|剧名|线路」存进 Hawk。
+    只采集不改排序 —— 数据攒够了下一版才谈「假 1080P 排后面」。"""
+    p = jp('app/src/main/java/com/github/tvbox/osc/ui/fragment/PlayFragment.java')
+    t = read_text(p)
+    if 'tkProbeRes' in t:
+        return
+    a = '    public void goPlayUrl(String url, HashMap<String, String> headers) {'
+    assert t.count(a) == 1, 'goPlayUrl 锚点未命中'
+    t = t.replace(a, a + '\n        tkProbeRes();', 1)
+    a = '    public void goPlayUrl(String url, HashMap<String, String> headers) {'
+    body = '''    // tk：U186 真实分辨率采集 —— 只记不改，攒数据用
+    private void tkProbeRes() {
+        try {
+            final String tkK = "tkres|" + (mVodInfo == null ? "" : mVodInfo.name)
+                    + "|" + (mVodInfo == null ? "" : mVodInfo.playFlag);
+            new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        if (mVideoView == null) return;
+                        int[] s = mVideoView.getVideoSize();
+                        if (s == null || s.length < 2 || s[0] <= 0 || s[1] <= 0) return;
+                        Hawk.put(tkK, s[0] + "x" + s[1]);
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }, 4000L);
+        } catch (Throwable ignored) {
+        }
+    }
+
+'''
+    t = t.replace(a, body + a, 1)
+    write_text(p, t)
+    log('  + 起播采集真实分辨率（Hawk: tkres|剧名|线路）')
+
+
+def apply_deep_diag():
+    """U187：首页空分类定性 —— 关掉自动跳源（一直跳会把真实错误盖住），
+    并把接口原始返回前 60 字 Toast 出来。看一次就能分清是「接口没返回」还是「解析失效」还是「jar 没加载」。"""
+    p = jp('app/src/main/java/com/github/tvbox/osc/viewmodel/SourceViewModel.java')
+    t = read_text(p)
+    if 'tkSortHead' not in t:
+        a = '    public static volatile int tkSortLen = -1;'
+        assert t.count(a) == 1, 'tkSortLen 字段锚点未命中'
+        t = t.replace(a, a + '\n    public static volatile String tkSortHead = "";', 1)
+        a = 'tkSortLen = json == null ? -1 : json.length();'
+        assert t.count(a) == 2, 'tkSortLen 赋值锚点数不对：%d' % t.count(a)
+        t = t.replace(a, 'tkSortLen = json == null ? -1 : json.length();\n'
+                        '                            tkSortHead = json == null ? "null" : json.substring(0, Math.min(60, json.length())).replace("\\n", " ");')
+        write_text(p, t)
+        log('  + 记录接口原始返回前 60 字')
+
+    p = jp('app/src/main/java/com/github/tvbox/osc/ui/activity/HomeActivity.java')
+    t = read_text(p)
+    if 'U187' not in t:
+        a = '                    sourceViewModel.tkHopNextSource();   // tk：U182 空分类自动换到下一个源'
+        assert t.count(a) == 1, '自动跳源调用锚点未命中'
+        t = t.replace(a,
+                      '                    // tk：U187 暂时关掉自动跳源，一直跳会把真实错误盖住\n'
+                      '                    try {\n'
+                      '                        Toast.makeText(mContext, "空分类｜" + tkNm + "｜L" + tkLen + "｜" + tkErr + "｜" + com.github.tvbox.osc.viewmodel.SourceViewModel.tkSortHead, Toast.LENGTH_LONG).show();\n'
+                      '                    } catch (Throwable ignored) {\n'
+                      '                    }', 1)
+        write_text(p, t)
+        log('  + 空分类时 Toast 出原始返回')
+
+
+def apply_drop_search_skip():
+    """U188：q 原作里有一条 t 原作（takagen99）没有的拦截 —— 源名 ≤3 字且以「搜」结尾，
+    就直接跳过首页加载、分类必然为空。同一个源在 t 包里能出分类、q 包里不能，就是它。
+    这里把这句关掉，任何源都照常拉分类。"""
+    p = jp('app/src/main/java/com/github/tvbox/osc/viewmodel/SourceViewModel.java')
+    t = read_text(p)
+    if 'U188' in t:
+        return
+    a = '        if(sourceBean.getName().length()<=3 && sourceBean.getName().endsWith("搜")){'
+    assert t.count(a) == 1, '搜源短路锚点未命中'
+    t = t.replace(a, '        if (false) {   // tk：U188 取消「源名以搜结尾就跳过首页」，对齐 takagen99，任何源都拉分类', 1)
+    write_text(p, t)
+    log('  + 取消「搜」源跳过首页（对齐 t 原作）')
+
+
+def apply_source_normalize():
+    """U189：接口源规整 —— 把「能连上、但解析不出分类」的三种情形一次兜住：
+       ① 源列表同时认 {"video":{"sites":[...]}} 嵌套写法
+       ② type 缺失按 0 处理，不让一条不规范源把整份配置带崩
+       ③ 首页返回先剥 BOM、再截第一个 { 到最后一个 } 的 JSON 片段"""
+    p = jp('app/src/main/java/com/github/tvbox/osc/api/ApiConfig.java')
+    t = read_text(p)
+    if 'U189' not in t:
+        a = 'for (JsonElement opt : infoJson.get("sites").getAsJsonArray()) {'
+        assert t.count(a) == 1, 'sites 循环锚点未命中'
+        t = t.replace(a, '''JsonArray tkSites = (infoJson.has("video") && infoJson.get("video").isJsonObject()
+                && infoJson.getAsJsonObject("video").has("sites"))
+                ? infoJson.getAsJsonObject("video").getAsJsonArray("sites")
+                : (infoJson.has("sites") ? infoJson.getAsJsonArray("sites") : new JsonArray());
+        for (JsonElement opt : tkSites) {''', 1)
+        a = 'sb.setType(obj.get("type").getAsInt());'
+        assert t.count(a) == 1, 'setType 锚点未命中'
+        t = t.replace(a, 'sb.setType(DefaultConfig.safeJsonInt(obj, "type", 0));', 1)
+        write_text(p, t)
+        log('  + 源列表兼容 video.sites / type 容错')
+
+    p = jp('app/src/main/java/com/github/tvbox/osc/viewmodel/SourceViewModel.java')
+    t = read_text(p)
+    if 'tkCleanJson' not in t:
+        head = '''    private AbsSortXml sortJson(MutableLiveData<AbsSortXml> result, String json) {'''
+        assert t.count(head) == 1, 'sortJson 方法头锚点未命中'
+        a = '''            if (TextUtils.isEmpty(json)) {
+                return new AbsSortJson().toAbsSortXml();
+            }
+            JsonObject obj = JsonParser.parseString(json).getAsJsonObject();'''
+        assert t.count(a) == 1, 'sortJson 开头锚点未命中'
+        meth = '''    // tk：U189 —— 接口常返回 BOM / HTML 壳 / 前缀垃圾，先剥干净再解析
+    private static String tkCleanJson(String s) {
+        try {
+            if (s == null) return "";
+            String t = s.trim();
+            if (!t.isEmpty() && t.charAt(0) == '\\ufeff') t = t.substring(1).trim();
+            if (t.startsWith("{") || t.startsWith("[")) return t;
+            int i = t.indexOf('{');
+            int j = t.lastIndexOf('}');
+            if (i >= 0 && j > i) return t.substring(i, j + 1);
+            return t;
+        } catch (Throwable e) {
+            return s;
+        }
+    }
+
+'''
+        t = t.replace(head, meth + head, 1)
+        t = t.replace(a, '''            if (TextUtils.isEmpty(json)) {
+                return new AbsSortJson().toAbsSortXml();
+            }
+            json = tkCleanJson(json);
+            JsonObject obj = JsonParser.parseString(json).getAsJsonObject();''', 1)
+        write_text(p, t)
+        log('  + 首页返回剥 BOM / 截 JSON 片段')
+
+
+def apply_doh_off_guard():
+    """U190：DoH 关闭态不再构建坏客户端，对齐 t 原作（takagen99 根本没有 DoH 这套）。
+    q 分支在 DOH_URL=0 时仍 new 一个 url 为 null 的 DnsOverHttps，lookup 必抛异常，
+    首页接口的域名解析就失败、返回空 —— 这才是「同一个源 t 包有分类、q 包 L0」的可疑真因。"""
+    p = jp('app/src/main/java/com/github/tvbox/osc/util/OkGoHelper.java')
+    t = read_text(p)
+    if 'U190' in t:
+        return
+    a = '''    static void initDnsOverHttps() {
+        Integer dohSelector=Hawk.get(HawkConfig.DOH_URL, 0);'''
+    assert t.count(a) == 1, 'initDnsOverHttps 锚点未命中'
+    t = t.replace(a, '''    static void initDnsOverHttps() {
+        Integer dohSelector=Hawk.get(HawkConfig.DOH_URL, 0);
+        if (dohSelector == null || dohSelector <= 0) {   // tk：U190 关闭态直接不建，走系统 DNS
+            dnsOverHttps = null;
+            return;
+        }''', 1)
+    write_text(p, t)
+    log('  + DoH 关闭态不再构建坏客户端')
+
+
+def apply_ua_retry():
+    """U191：首页接口返回空时，用浏览器 UA 再请求一次（只多一次，且有去重锁）。
+    很多影视接口对 okhttp 的 UA 直接回空，对浏览器 UA 才给数据 —— 这是「同一源 t 能出、咱 L0」最常见的一类。"""
+    p = jp('app/src/main/java/com/github/tvbox/osc/viewmodel/SourceViewModel.java')
+    t = read_text(p)
+    if 'tkUaRetried' in t:
+        return
+    a = '    private void postSortResult(String sourceKey, AbsSortXml sortXml) {'
+    assert t.count(a) == 1, 'postSortResult 锚点未命中'
+    t = t.replace(a, '''    // tk：U191 空返回时的浏览器 UA 兜底（同一源只试一次）
+    private static final java.util.HashSet<String> tkUaRetried = new java.util.HashSet<>();
+
+    private void tkRetryWithBrowserUa(final String sourceKey, final SourceBean sb) {
+        if (sb == null || tkUaRetried.contains(sourceKey)) return;
+        tkUaRetried.add(sourceKey);
+        final String ua = "Mozilla/5.0 (Linux; Android 12; SM-G981B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36";
+        try {
+            OkGo.<String>get(sb.getApi())
+                    .tag(sourceKey + "_sort_ua")
+                    .headers("User-Agent", ua)
+                    .execute(new AbsCallback<String>() {
+                        @Override
+                        public String convertResponse(okhttp3.Response response) throws Throwable {
+                            if (response.body() != null) return response.body().string();
+                            throw new IllegalStateException("网络请求错误");
+                        }
+
+                        @Override
+                        public void onSuccess(Response<String> response) {
+                            String j = response.body();
+                            AbsSortXml x = sortJson(sortResult, j == null ? "" : j);
+                            postSortResult(sourceKey, x);
+                            cacheSort(sourceKey, x);
+                        }
+                    });
+        } catch (Throwable ignored) {
+        }
+    }
+
+''' + a, 1)
+    a2 = '''                                String sortJson  = response.body();
+                                if (sortJson != null) {'''
+    assert t.count(a2) == 1, 'type1 sortJson 锚点未命中'
+    t = t.replace(a2, '''                                String sortJson  = response.body();
+                                if (sortJson == null || sortJson.trim().isEmpty()) {
+                                    tkRetryWithBrowserUa(sourceKey, sourceBean);
+                                    return;
+                                }
+                                if (sortJson != null) {''', 1)
+    write_text(p, t)
+    log('  + 空返回用浏览器 UA 重试一次')
+
+
+def apply_jar_reload():
+    """U192：jar 源 homeContent 回空（或 getCSP 给 null 触发 NPE）时，清一次 spider 缓存重载再试。
+    订阅里 "jar": "./jar/xxx" 这种相对 jar 全靠它，jar 半加载/半下载坏了就会一直空，
+    以前没重载，一次失败就等于这个源永久空。"""
+    p = jp('app/src/main/java/com/github/tvbox/osc/viewmodel/SourceViewModel.java')
+    t = read_text(p)
+    if 'tkJarRetried' in t:
+        return
+    a = '''                            Spider sp = ApiConfig.get().getCSP(sourceBean);
+                            String json = sp.homeContent(true);'''
+    assert t.count(a) == 1, 'type3 homeContent 锚点未命中'
+    t = t.replace(a, '''                            Spider sp = ApiConfig.get().getCSP(sourceBean);
+                            String json = sp == null ? null : sp.homeContent(true);
+                            if (json == null || json.trim().isEmpty()) {
+                                if (tkJarRetried.add(sourceBean.getKey())) {
+                                    try {
+                                        ApiConfig.get().clearSpiderCache();
+                                        sp = ApiConfig.get().getCSP(sourceBean);
+                                        json = sp == null ? null : sp.homeContent(true);
+                                    } catch (Throwable ignored) {
+                                    }
+                                }
+                            }''', 1)
+    head = 'public class SourceViewModel extends ViewModel {'
+    assert t.count(head) == 1, 'SourceViewModel 类头锚点未命中'
+    t = t.replace(head, head + '\n\n    public static final java.util.HashSet<String> tkJarRetried = new java.util.HashSet<>();', 1)
+    write_text(p, t)
+    log('  + jar 空返回时清缓存重载一次')
+
+
+def apply_protected_jar_bypass():
+    """U193：q 版独有的「加固 jar」判定会把正常 jar 判死，对齐 t 原作行为。
+    q 版 JarLoader.invokeInit 里先用 ProtectedInitJar.scan 扫 dex：
+    只要 Init 类里出现 killProcess 就判定为「受保护 jar」，绕开普通 init(Context)，
+    改走 protectedInitJar.init()，而那条路要求 jar 里有 DexNative.getLoader() 且
+    Init 实例持有 DexClassLoader 字段 —— 普通 jar 不满足，bindDexLoader 返回 false，
+    invokeInit 返回 false，load 失败，loaders 里没有这个 loader，
+    getSpider 直接给 SpiderNull，homeContent 返回空 —— 首页分类就只剩「主页」。
+    takagen99 版没有这套判定，一律走普通 init(Context)，所以同一个 jar 在 t 那边能跑。
+    这里改成：加固初始化不成立就回退普通 init，并且回退后仍然把 jar 留在 loaders 里。"""
+    p = jp('app/src/main/java/com/github/catvod/crawler/JarLoader.java')
+    t = read_text(p)
+    if 'tkU193' in t:
+        return
+    a = '''            if (protectedJar) {
+                Log.i(TAG, "echo-load initProtectedJar file=" + jar);
+                return protectedInitJar.init(clz);
+            } else {'''
+    assert t.count(a) == 1, 'invokeInit 加固分支锚点未命中'
+    t = t.replace(a, '''            if (protectedJar) {
+                Log.i(TAG, "echo-load initProtectedJar file=" + jar);
+                if (protectedInitJar.init(clz)) return true;
+                Log.i(TAG, "tkU193 protected init failed, fallback to normal init: " + jar);
+                try {
+                    Method fb = clz.getMethod("init", Context.class);
+                    fb.invoke(null, App.getInstance());
+                } catch (Throwable fbErr) {
+                    fbErr.printStackTrace();
+                }
+                return true;
+            } else {''', 1)
+    write_text(p, t)
+    log('  + 加固jar判定失败时回退普通init（对齐 t 原作，不再直接判死）')
+
+
+def apply_tk_diag():
+    """U194：首页分类链路取证日志 —— 只往 /sdcard/NZ_diag.txt 写，不弹窗、不加界面、不改任何行为。
+    记四个环节：ApiConfig.getCSP 收到什么 jar/api、JarLoader.parseJar 走了哪个分支、
+    jar 下载/加载成功还是失败、sp.homeContent 到底返回了多少字。"""
+    L = chr(10)
+    p = jp('app/src/main/java/com/github/tvbox/osc/util/TkDiag.java')
+    if os.path.exists(p) and 'tkU194' in read_text(p):
+        return
+    write_text(p, '''package com.github.tvbox.osc.util;
+
+import java.io.File;
+import java.io.FileWriter;
+
+/** tkU194：把首页分类这条链路的关键节点写进 /sdcard/NZ_diag.txt（只写文件，不弹窗）。 */
+public final class TkDiag {
+
+    private static final String PATH = "/sdcard/NZ_diag.txt";
+    private static boolean inited = false;
+
+    public static void reset() {
+        try {
+            new File(PATH).delete();
+        } catch (Throwable ignored) {
+        }
+        inited = true;
+    }
+
+    public static void log(String tag, String msg) {
+        try {
+            if (!inited) {
+                inited = true;
+                new File(PATH).delete();
+            }
+            FileWriter fw = new FileWriter(PATH, true);
+            fw.write(new java.text.SimpleDateFormat("HH:mm:ss.SSS", java.util.Locale.US)
+                    .format(new java.util.Date()) + " [" + tag + "] " + msg + "\\n");
+            fw.close();
+        } catch (Throwable ignored) {
+        }
+        try {
+            android.util.Log.i("TkDiag", tag + " " + msg);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public static String cut(String s, int n) {
+        if (s == null) return "null";
+        String x = s.replace("\\n", " ").replace("\\r", " ");
+        return x.length() <= n ? x : x.substring(0, n) + "...";
+    }
+}
+''')
+    log('  + 新建 TkDiag（/sdcard/NZ_diag.txt）')
+
+    # ApiConfig.getCSP 入口
+    p = jp('app/src/main/java/com/github/tvbox/osc/api/ApiConfig.java')
+    t = read_text(p)
+    a = '    public Spider getCSP(SourceBean sourceBean) {'
+    assert t.count(a) == 1, 'getCSP 锚点未命中'
+    if 'tk-diag-csp' not in t:
+        t = t.replace(a, a + L
+                      + '        try { com.github.tvbox.osc.util.TkDiag.log("csp", "tk-diag-csp api=" + (sourceBean == null ? "" : sourceBean.getApi()) + " jar=" + (sourceBean == null ? "" : sourceBean.getJar()) + " extLen=" + (sourceBean == null || sourceBean.getExt() == null ? -1 : sourceBean.getExt().length())); } catch (Throwable ignored) {}', 1)
+        write_text(p, t)
+        log('  + 埋点：getCSP 参数')
+
+    # SourceViewModel type3 结果
+    p = jp('app/src/main/java/com/github/tvbox/osc/viewmodel/SourceViewModel.java')
+    t = read_text(p)
+    if 'tk-diag-sort3' not in t:
+        a = '//                            LOG.i("echo--getSort :" + json);'
+        assert t.count(a) == 1, 'type3 日志锚点未命中'
+        t = t.replace(a, '                            com.github.tvbox.osc.util.TkDiag.log("sort3", "tk-diag-sort3 sp=" + (sp == null ? "null" : sp.getClass().getName()) + " len=" + (json == null ? -1 : json.length()) + " head=" + com.github.tvbox.osc.util.TkDiag.cut(json, 150));' + L + a, 1)
+        write_text(p, t)
+        log('  + 埋点：type3 homeContent 结果')
+
+    # JarLoader 下载/加载
+    p = jp('app/src/main/java/com/github/catvod/crawler/JarLoader.java')
+    t = read_text(p)
+    if 'tk-diag-jar' not in t:
+        a = '        if (TextUtils.isEmpty(key) || TextUtils.isEmpty(jar)) return;'
+        assert t.count(a) == 1, 'parseJar 锚点未命中'
+        t = t.replace(a, a + L + '        com.github.tvbox.osc.util.TkDiag.log("jar", "tk-diag-jar parseJar key=" + key + " jar=" + jar);', 1)
+        a2 = '            Response response = OkGo.<File>get(url).execute();'
+        assert t.count(a2) == 1, 'download 锚点未命中'
+        t = t.replace(a2, '            com.github.tvbox.osc.util.TkDiag.log("jar", "tk-diag-jar download " + url);' + L + a2, 1)
+        a3 = '            if (response.body() == null) return file;'
+        assert t.count(a3) == 1, 'download body 锚点未命中'
+        t = t.replace(a3, '            com.github.tvbox.osc.util.TkDiag.log("jar", "tk-diag-jar download ok code=" + response.code() + " len=" + (response.body() == null ? -1 : response.body().contentLength()));' + L + a3, 1)
+        a4 = '            Log.i(TAG, "load success key=" + key + ", file=" + file.getAbsolutePath());'
+        assert t.count(a4) == 1, 'load success 锚点未命中'
+        t = t.replace(a4, a4 + L + '            com.github.tvbox.osc.util.TkDiag.log("jar", "tk-diag-jar load success key=" + key + " file=" + file.getAbsolutePath() + " size=" + file.length());', 1)
+        a5 = '            Log.i(TAG, "load error key=" + key + ", msg=" + e.getMessage());'
+        assert t.count(a5) == 1, 'load error 锚点未命中'
+        t = t.replace(a5, a5 + L + '            com.github.tvbox.osc.util.TkDiag.log("jar", "tk-diag-jar load FAIL key=" + key + " msg=" + e.getMessage());', 1)
+        write_text(p, t)
+        log('  + 埋点：parseJar / download / load')
+
+    # getSpider 拿到的到底是什么
+    p = jp('app/src/main/java/com/github/catvod/crawler/JarLoader.java')
+    t = read_text(p)
+    if 'tk-diag-sp' not in t:
+        a = '                if (loader == null) return new SpiderNull();'
+        assert t.count(a) == 1, 'getSpider loader null 锚点未命中'
+        t = t.replace(a, '                if (loader == null) { com.github.tvbox.osc.util.TkDiag.log("jar", "tk-diag-sp loader NULL key=" + spKey + " jaKey=" + jaKey); return new SpiderNull(); }', 1)
+        a2 = '                Log.i(TAG, "echo-getSpider success key=" + spKey);'
+        assert t.count(a2) == 1, 'getSpider success 锚点未命中'
+        t = t.replace(a2, a2 + L + '                com.github.tvbox.osc.util.TkDiag.log("jar", "tk-diag-sp OK key=" + spKey + " cls=" + spider.getClass().getName());', 1)
+        a3 = '                Log.i(TAG, "echo-getSpider error key=" + spKey + ", msg=" + e.getMessage());'
+        assert t.count(a3) == 1, 'getSpider error 锚点未命中'
+        t = t.replace(a3, a3 + L + '                com.github.tvbox.osc.util.TkDiag.log("jar", "tk-diag-sp FAIL key=" + spKey + " msg=" + e.getMessage());', 1)
+        write_text(p, t)
+        log('  + 埋点：getSpider 返回空/成功/异常')
+
+
+def apply_spider_api_ajax():
+    """U195：q 版自写的 SpiderApi 缺 catvod 标准接口 ajax()，jar 里 api.ajax(...) 一调就 NoSuchMethodError。
+    t 版没有自己的 SpiderApi.java（用 catvod 库原件，带 ajax），所以同一个 jar 在 t 上能爬、在 q 上爬不了。
+    这里按标准签名补两个重载，走宿主现成的 OkHttp。"""
+    L = chr(10)
+    p = jp('app/src/main/java/com/github/catvod/crawler/SpiderApi.java')
+    t = read_text(p)
+    if 'tkU195' in t:
+        return
+    a = '    public String multiReq(JsonArray array) {'
+    assert t.count(a) == 1, 'SpiderApi.multiReq 锚点未命中'
+    ins = ('    // tkU195：补齐 catvod 标准 ajax（jar 里的 Spider 全靠它请求网站）' + L
+           + '    public String ajax(String url, java.util.Map<String, String> headers) {' + L
+           + '        try {' + L
+           + '            return com.github.catvod.net.OkHttp.string(url, headers);' + L
+           + '        } catch (Throwable th) {' + L
+           + '            return "";' + L
+           + '        }' + L
+           + '    }' + L + L
+           + '    public String ajax(String url, java.util.Map<String, String> params, java.util.Map<String, String> headers) {' + L
+           + '        try {' + L
+           + '            String full = url;' + L
+           + '            if (params != null && !params.isEmpty()) {' + L
+           + '                StringBuilder sb = new StringBuilder(url);' + L
+           + '                sb.append(url.contains("?") ? "&" : "?");' + L
+           + '                for (java.util.Map.Entry<String, String> e : params.entrySet()) {' + L
+           + '                    sb.append(java.net.URLEncoder.encode(e.getKey(), "UTF-8"))' + L
+           + '                            .append("=")' + L
+           + '                            .append(java.net.URLEncoder.encode(e.getValue() == null ? "" : e.getValue(), "UTF-8"))' + L
+           + '                            .append("&");' + L
+           + '                }' + L
+           + '                full = sb.substring(0, sb.length() - 1);' + L
+           + '            }' + L
+           + '            return com.github.catvod.net.OkHttp.string(full, headers);' + L
+           + '        } catch (Throwable th) {' + L
+           + '            return "";' + L
+           + '        }' + L
+           + '    }' + L + L)
+    t = t.replace(a, ins + a, 1)
+    write_text(p, t)
+    log('  + SpiderApi 补 ajax(url,headers) / ajax(url,params,headers)')
+
+
+TK_OKHTTP_INTERCEPTOR_JAVA = '''package com.github.catvod.net;
+
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+
+import java.io.IOException;
+import java.util.Locale;
+import java.util.zip.Inflater;
+import java.util.zip.InflaterInputStream;
+
+import okhttp3.Interceptor;
+import okhttp3.MediaType;
+import okhttp3.Response;
+import okhttp3.ResponseBody;
+import okio.BufferedSource;
+import okio.Okio;
+
+/**
+ * tkU200 —— 移植自 takagen99/Box 的 OkhttpInterceptor。
+ *
+ * 不少中小站点（尤其是老站、自建站）返回 Content-Encoding: deflate，
+ * 而且用的是 raw deflate（不是 zlib 包装）。OkHttp 原生只解 gzip，
+ * 这类响应拿回来就是乱码 —— homeContent 转不出分类，界面只剩「主页」。
+ * 挂在统一客户端上以后，爬虫链路（OkHttp.string 等）自动获得该能力。
+ */
+public class OkhttpInterceptor implements Interceptor {
+
+    @NonNull
+    @Override
+    public Response intercept(@NonNull Chain chain) throws IOException {
+        Response response = chain.proceed(chain.request());
+        String encoding = response.header("Content-Encoding");
+        if (response.body() == null || encoding == null) return response;
+        String enc = encoding.toLowerCase(Locale.ROOT).trim();
+        if (!enc.equals("deflate")) return response;
+        final InflaterInputStream is = new InflaterInputStream(response.body().byteStream(), new Inflater(true));
+        return response.newBuilder()
+                .headers(response.headers())
+                .removeHeader("Content-Encoding")
+                .removeHeader("Content-Length")
+                .body(new ResponseBody() {
+                    @Nullable
+                    @Override
+                    public MediaType contentType() {
+                        return response.body().contentType();
+                    }
+
+                    @Override
+                    public long contentLength() {
+                        return -1;
+                    }
+
+                    @NonNull
+                    @Override
+                    public BufferedSource source() {
+                        return Okio.buffer(Okio.source(is));
+                    }
+                }).build();
+    }
+}
+'''
+
+
+def apply_t_net_compat():
+    """U200：把 t 作者独有的网络兼容层移进 q。
+    双方解析算法（sortJson -> AbsSortXml）是同一谱系，逐字相同，所以分类出不来的差异
+    只能在「拿到响应字节」这一步。t 挂在客户端上的 OkhttpInterceptor 专解
+    Content-Encoding: deflate（raw deflate），q 全仓只有弹幕 Parser 里解过 deflate，
+    通用网络链路（jar 爬虫走 OkHttp.string）完全没有 —— 这就是 q 解不动某些源、
+    t 能解的直接原因。"""
+    nm = 'OkhttpInterceptor.java'
+    write_text(jp('app/src/main/java/com/github/catvod/net/' + nm), TK_OKHTTP_INTERCEPTOR_JAVA)
+    log('  + 新增 OkhttpInterceptor（deflate 解压拦截器）')
+
+    p = jp('app/src/main/java/com/github/catvod/net/OkHttp.java')
+    t = read_text(p)
+    if 'tkU200' in t:
+        return
+    # 1) 命中 OkGoHelper 默认客户端分支时也要挂上
+    a1 = '        if (base != null) return client = base.newBuilder().dns(dns()).retryOnConnectionFailure(true).build();'
+    assert t.count(a1) == 1, 'client() 默认分支锚点未命中 %d' % t.count(a1)
+    t = t.replace(a1,
+                  '        if (base != null) return client = base.newBuilder().dns(dns()).retryOnConnectionFailure(true).addInterceptor(new OkhttpInterceptor()).build();   // tkU200',
+                  1)
+    # 2) 自建 builder 分支也挂上
+    a2 = '        setOkHttpSsl(builder);'
+    assert t.count(a2) == 1, 'setOkHttpSsl 锚点未命中 %d' % t.count(a2)
+    t = t.replace(a2,
+                  '        builder.addInterceptor(new OkhttpInterceptor());   // tkU200：raw deflate 解压\n' + a2,
+                  1)
+    write_text(p, t)
+    log('  + OkHttp.client() 两条构建分支已挂 deflate 拦截器')
+
+
+def apply_sort_thread_pool():
+    """U196：type3（jar 源）首页分类改回独立线程池，对齐 t 原作。
+    q 版把 type3 的 homeContent 丢进 httpPrepareThreadPool（3 线程固定池），
+    而这个池同时被首页热播预热（getHomeRecList）等任务占用 —— 进首页一并发起预热，
+    3 个槽位占满后，切源触发的分类请求就一直排队，表现同样是「分类永远出不来」。
+    t 版 type3 走的是专用的 spThreadPool（单线程、只跑 spider），不会跟热播预热抢槽。"""
+    L = chr(10)
+    p = jp('app/src/main/java/com/github/tvbox/osc/viewmodel/SourceViewModel.java')
+    t = read_text(p)
+    a = '            httpPrepareThreadPool.execute(waitResponse);'
+    assert t.count(a) == 1, 'type3 线程池锚点未命中 %d' % t.count(a)
+    if 'tkU196' in t:
+        return
+    t = t.replace(a, '            spThreadPool.execute(waitResponse);   // tkU196：type3 分类走专用池，不跟热播预热抢 3 线程', 1)
+    write_text(p, t)
+    log('  + type3 分类改用 spThreadPool（对齐 t 原作）')
+
+
+def apply_jar_load_hardening():
+    """U203：把 jar 源的加载链路补成「一定要能加载上」。
+
+    这一条是有静态证据的结构性差异，不是猜：
+      t 版 JarLoader.loadJarInternal 对 jar 地址是【无条件】下载
+        —— 拿到字符串就 OkGo.get(jar)，不做协议判断。
+      q 版 JarLoader.parseJar 是 if / else if 四条分支
+        —— http / assets / file / clan://，而且【没有 else】。
+        任何不落在这四种前缀里的 jar 值（相对路径 ./jar/xxx、裸域名、
+        带变量的地址）都会被静默丢掉：不下载、不报错、loaders 里没有东西，
+        于是 getSpider 拿到 null、返回 SpiderNull、homeContent 是空字符串，
+        首页分类就只剩「主页」。表现和用户描述完全一致。
+
+    一共补五处，全部都是「q 缺、t 有」或「q 更严、t 更松」：
+      ① parseJar 末尾补 else 兜底 —— 四分支之外也按 URL 下载一次
+      ② getSpider 里 loader 为 null 时清掉可能损坏的缓存再下一次
+      ③ ApiConfig 解析 site 时把 ./ ../ 开头的 jar 用订阅地址补成绝对地址
+      ④ invokeInit 的加固判定不成立时回退普通 init（t 版没有这套判定）
+    """
+    L = chr(10)
+
+    # ── ① + ② JarLoader ────────────────────────────────────────────
+    p = jp('app/src/main/java/com/github/catvod/crawler/JarLoader.java')
+    t = read_text(p)
+    if 'tkU203' in t:
+        return
+
+    a1 = ('            } else if (source.startsWith("clan://")) {' + L +
+          '                load(key, download(clanToAddress(source), file));' + L +
+          '            }' + L)
+    assert t.count(a1) == 1, 'parseJar 分支末尾锚点未命中 %d' % t.count(a1)
+    b1 = ('            } else if (source.startsWith("clan://")) {' + L +
+          '                load(key, download(clanToAddress(source), file));' + L +
+          '            } else {' + L +
+          '                // tkU203：t 版是无条件下载；q 版这里没有 else，相对路径/裸地址会被静默丢弃' + L +
+          '                Log.i(TAG, "echo-tkU203 fallback download " + source);' + L +
+          '                load(key, download(source, file));' + L +
+          '            }' + L)
+    t = t.replace(a1, b1, 1)
+
+    a2 = ('                if (!MAIN_KEY.equals(jaKey)) parseJar(jaKey, jar);' + L +
+          '                DexClassLoader loader = loaders.get(jaKey);' + L +
+          '                if (loader == null) return new SpiderNull();' + L)
+    assert t.count(a2) == 1, 'getSpider loader 锚点未命中 %d' % t.count(a2)
+    b2 = ('                if (!MAIN_KEY.equals(jaKey)) parseJar(jaKey, jar);' + L +
+          '                DexClassLoader loader = loaders.get(jaKey);' + L +
+          '                if (loader == null && !MAIN_KEY.equals(jaKey)) {' + L +
+          '                    // tkU203：jar 没加载上 —— 缓存可能下了一半，删掉重下一次' + L +
+          '                    try {' + L +
+          '                        String tkSrc = jar.split(";md5;")[0];' + L +
+          '                        File tkBad = fileForJar(tkSrc);' + L +
+          '                        if (tkBad != null && tkBad.exists()) tkBad.delete();' + L +
+          '                        parseJar(jaKey, jar);' + L +
+          '                        loader = loaders.get(jaKey);' + L +
+          '                        Log.i(TAG, "echo-tkU203 retry jar=" + tkSrc + " ok=" + (loader != null));' + L +
+          '                    } catch (Throwable tkE) {' + L +
+          '                        Log.i(TAG, "echo-tkU203 retry error " + tkE.getMessage());' + L +
+          '                    }' + L +
+          '                }' + L +
+          '                if (loader == null) return new SpiderNull();' + L)
+    t = t.replace(a2, b2, 1)
+
+    a3 = ('            Class<?> clz = loader.loadClass("com.github.catvod.spider.Init");' + L +
+          '            protectedJar = protectedInitJar.check(jar);' + L +
+          '            if (protectedJar) {' + L +
+          '                Log.i(TAG, "echo-load initProtectedJar file=" + jar);' + L +
+          '                return protectedInitJar.init(clz);' + L +
+          '            } else {')
+    assert t.count(a3) == 1, 'invokeInit 锚点未命中 %d' % t.count(a3)
+    b3 = ('            Class<?> clz = loader.loadClass("com.github.catvod.spider.Init");' + L +
+          '            protectedJar = protectedInitJar.check(jar);' + L +
+          '            if (protectedJar) {' + L +
+          '                Log.i(TAG, "echo-load initProtectedJar file=" + jar);' + L +
+          '                if (protectedInitJar.init(clz)) return true;' + L +
+          '                // tkU203：加固路径不成立（普通 jar 被误判）—— 回退普通 init，t 版没有这套判定' + L +
+          '                Log.i(TAG, "echo-tkU203 protected path failed, fallback normal init");' + L +
+          '                protectedJar = false;' + L +
+          '                Method method = clz.getMethod("init", Context.class);' + L +
+          '                method.invoke(null, App.getInstance());' + L +
+          '            } else {')
+    t = t.replace(a3, b3, 1)
+    write_text(p, t)
+    log('  + JarLoader：补 else 兜底 / 坏缓存重下 / 加固误判回退')
+
+    # ── ③ ApiConfig：相对路径 jar 补成绝对地址 ────────────────────
+    p2 = jp('app/src/main/java/com/github/tvbox/osc/api/ApiConfig.java')
+    t2 = read_text(p2)
+    a4 = '            sb.setJar(DefaultConfig.safeJsonString(obj, "jar", ""));'
+    assert t2.count(a4) == 1, 'setJar 锚点未命中 %d' % t2.count(a4)
+    b4 = ('            String tkJarVal = DefaultConfig.safeJsonString(obj, "jar", "");' + L +
+          '            if (tkJarVal.startsWith("./") || tkJarVal.startsWith("../")) {' + L +
+          '                // tkU203：相对路径 jar 用订阅地址补成绝对地址' + L +
+          '                try {' + L +
+          '                    if (apiUrl != null && !apiUrl.trim().isEmpty())' + L +
+          '                        tkJarVal = UriUtil.resolve(apiUrl, tkJarVal);' + L +
+          '                } catch (Throwable ignored) {' + L +
+          '                }' + L +
+          '            }' + L +
+          '            sb.setJar(tkJarVal);')
+    t2 = t2.replace(a4, b4, 1)
+    write_text(p2, t2)
+    log('  + ApiConfig：相对路径 jar 已按订阅地址补全')
+
+
+def apply_image_load_fix():
+    """U204：首页封面全变成彩色色块 —— 这是 q 版 ImgUtil 的「加载失败兜底」：
+    失败时 createTextDrawable() 画一个随机色圆角块 + 首字，所以看到的就是一排色块。
+
+    对比 t 版 ImgUtil.getUrl()，q 少了四样东西（都是有静态证据的差异）：
+      ① t 默认就带浏览器 UA：String ua = UA.random();
+         q 是 String ua = null; —— 除非地址里显式写 @User-Agent=，否则一个 UA 都不发。
+         绝大多数图床/图站对空 UA、okhttp 默认 UA 直接 403，图片全部失败。
+      ② t 会调 DefaultConfig.checkReplaceProxy(url)，把 proxy:// 换成
+         http://127.0.0.1:端口/proxy?...
+         q 的 getUrl 完全没调，proxy:// 开头的封面 Glide 根本不认。
+      ③ t 对 doubanio.com 自动补 Referer=https://api.douban.com/ + UA，q 没有，
+         豆瓣图床无 Referer 一律 403。
+      ④ t 会显式带 Host 头。
+    另外加一条兜底：第一次失败时，用「图床自身域名作 Referer + 随机浏览器 UA」再要一次。"""
+    L = chr(10)
+    p = jp('app/src/main/java/com/github/tvbox/osc/util/ImgUtil.java')
+    t = read_text(p)
+    if 'tkU204' in t:
+        return
+
+    # ── ① getUrl 头部：代理转换 + 默认 UA + 豆瓣特判 ────────────────
+    a1 = ('    private static Object getUrl(String url) {' + L +
+          '        if (url.startsWith("data:")) return url;' + L +
+          '        String header = null;' + L +
+          '        String referer = null;' + L +
+          '        String ua = null;' + L +
+          '        String cookie = null;' + L)
+    assert t.count(a1) == 1, 'getUrl 头部锚点未命中 %d' % t.count(a1)
+    b1 = ('    private static Object getUrl(String url) {' + L +
+          '        if (url.startsWith("data:")) return url;' + L +
+          '        url = DefaultConfig.checkReplaceProxy(url);   // tkU204：proxy:// 换成本机代理地址' + L +
+          '        String header = null;' + L +
+          '        String referer = null;' + L +
+          '        String ua = UA.random();   // tkU204：t 版默认就带浏览器 UA，q 原来是 null' + L +
+          '        String cookie = null;' + L +
+          '        if (url.contains("doubanio.com") && !url.contains("@Referer=") && !url.contains("@User-Agent=")) {' + L +
+          '            // tkU204：豆瓣图床无 Referer 直接 403' + L +
+          '            url = url + "@Referer=https://api.douban.com/@User-Agent=" + UA.random();' + L +
+          '        }' + L)
+    t = t.replace(a1, b1, 1)
+
+    # ── ② 请求头组装：UA 兜底 + Host + Accept ──────────────────────
+    a2 = ('        putHeader(headers, "Cookie", cookie);' + L +
+          '        if (!TextUtils.isEmpty(ua)) putHeader(headers, "User-Agent", ua);' + L +
+          '        if (!TextUtils.isEmpty(referer)) putHeader(headers, "Referer", referer);' + L +
+          '        for (Map.Entry<String, String> entry : headers.entrySet()) builder.setHeader(entry.getKey(), entry.getValue());' + L +
+          '        return new GlideUrl(url, builder.build());' + L)
+    assert t.count(a2) == 1, 'getUrl 请求头锚点未命中 %d' % t.count(a2)
+    b2 = ('        putHeader(headers, "Cookie", cookie);' + L +
+          '        if (!TextUtils.isEmpty(ua)) putHeader(headers, "User-Agent", ua);' + L +
+          '        if (!TextUtils.isEmpty(referer)) putHeader(headers, "Referer", referer);' + L +
+          '        if (!headers.containsKey("User-Agent")) putHeader(headers, "User-Agent", UA.random());   // tkU204：UA 兜底' + L +
+          '        if (!headers.containsKey("Accept")) putHeader(headers, "Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8");' + L +
+          '        try {' + L +
+          '            String tkHost = android.net.Uri.parse(url).getHost();   // tkU204：t 版显式带 Host' + L +
+          '            if (!TextUtils.isEmpty(tkHost) && !headers.containsKey("Host")) putHeader(headers, "Host", tkHost);' + L +
+          '        } catch (Throwable ignored) {' + L +
+          '        }' + L +
+          '        for (Map.Entry<String, String> entry : headers.entrySet()) builder.setHeader(entry.getKey(), entry.getValue());' + L +
+          '        return new GlideUrl(url, builder.build());' + L)
+    t = t.replace(a2, b2, 1)
+
+    # ── ③ 失败重试一次（换 Referer / UA）─────────────────────────────
+    a3 = '    private static RequestListener<Bitmap> getListener(final ImageView view, final ImageView.ScaleType scaleType, final Drawable fallback) {'
+    assert t.count(a3) == 1, 'getListener 锚点未命中 %d' % t.count(a3)
+    b3 = ('    // tkU204：记录已重试过的 ImageView，避免死循环' + L +
+          '    private static final java.util.Set<ImageView> tkRetried = java.util.Collections.newSetFromMap(new java.util.WeakHashMap<ImageView, Boolean>());' + L + L +
+          '    private static Object tkRetryModel(Object model) {' + L +
+          '        try {' + L +
+          '            String raw = null;' + L +
+          '            if (model instanceof GlideUrl) {' + L +
+          '                try {' + L +
+          '                    raw = (String) GlideUrl.class.getMethod("toStringUrl").invoke(model);' + L +
+          '                } catch (Throwable ignored) {' + L +
+          '                }' + L +
+          '                if (TextUtils.isEmpty(raw)) raw = model.toString();' + L +
+          '            } else {' + L +
+          '                raw = String.valueOf(model);' + L +
+          '            }' + L +
+          '            String host = android.net.Uri.parse(raw).getHost();' + L +
+          '            if (TextUtils.isEmpty(host)) return null;' + L +
+          '            LazyHeaders.Builder b = new LazyHeaders.Builder();' + L +
+          '            b.setHeader("User-Agent", UA.random());' + L +
+          '            b.setHeader("Referer", "http://" + host + "/");' + L +
+          '            b.setHeader("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8");' + L +
+          '            return new GlideUrl(raw, b.build());' + L +
+          '        } catch (Throwable th) {' + L +
+          '            return null;' + L +
+          '        }' + L +
+          '    }' + L + L +
+          a3)
+    t = t.replace(a3, b3, 1)
+
+    a4 = ('            public boolean onLoadFailed(@Nullable GlideException e, Object model, Target<Bitmap> target, boolean isFirstResource) {' + L +
+          '                view.setScaleType(scaleType);' + L +
+          '                view.setImageDrawable(fallback);' + L +
+          '                return true;' + L +
+          '            }')
+    assert t.count(a4) == 1, 'onLoadFailed 锚点未命中 %d' % t.count(a4)
+    b4 = ('            public boolean onLoadFailed(@Nullable GlideException e, Object model, Target<Bitmap> target, boolean isFirstResource) {' + L +
+          '                // tkU204：第一次失败别急着画色块，换 Referer/UA 再要一次' + L +
+          '                if (tkRetried.add(view)) {' + L +
+          '                    Object tkRetryObj = tkRetryModel(model);' + L +
+          '                    if (tkRetryObj != null) {' + L +
+          '                        try {' + L +
+          '                            Glide.with(App.getInstance()).asBitmap().load(tkRetryObj)' + L +
+          '                                    .error(fallback)' + L +
+          '                                    .listener(getListener(view, scaleType, fallback))' + L +
+          '                                    .into(view);' + L +
+          '                            return true;' + L +
+          '                        } catch (Throwable ignored) {' + L +
+          '                        }' + L +
+          '                    }' + L +
+          '                }' + L +
+          '                view.setScaleType(scaleType);' + L +
+          '                view.setImageDrawable(fallback);' + L +
+          '                return true;' + L +
+          '            }')
+    t = t.replace(a4, b4, 1)
+
+    write_text(p, t)
+    log('  + ImgUtil：默认 UA / proxy:// 转换 / 豆瓣 Referer / Host / 失败重试')
+
+
+def apply_ui_hard_guard():
+    """U201：设置页点进去就闪退，静态排查（Activity/布局/id/dimen/XML 合法性）已全部排除，
+    改成 UI 层硬兜底 —— 布局 inflate 失败、init 抛异常都不再退出应用，降级成一个提示页。
+    另外设置页是全包唯一 shouldRefreshAutoSize 返回 true 且大量用 vs_* 尺寸的页面，
+    进入时重算 density 风险最高，这里直接关掉它的 autosize 重算。"""
+    p = jp('app/src/main/java/com/github/tvbox/osc/base/BaseActivity.java')
+    t = read_text(p)
+    if 'tkU201' in t:
+        return
+    a = '''        super.onCreate(savedInstanceState);
+        setContentView(getLayoutResID());
+        mContext = this;'''
+    assert t.count(a) == 1, 'BaseActivity.onCreate 锚点未命中 %d' % t.count(a)
+    t = t.replace(a, '''        super.onCreate(savedInstanceState);
+        try {
+            setContentView(getLayoutResID());
+        } catch (Throwable tkTh) {   // tkU201：布局 inflate 失败不再闪退
+            try {
+                android.widget.TextView tkTv = new android.widget.TextView(this);
+                tkTv.setText("页面加载失败（tkU201）\\n" + tkTh);
+                tkTv.setTextSize(14);
+                tkTv.setPadding(40, 80, 40, 40);
+                super.setContentView(tkTv);
+            } catch (Throwable ignored) {
+            }
+            android.util.Log.e("tkU201", "setContentView failed: " + getClass().getName(), tkTh);
+        }
+        mContext = this;''', 1)
+    a2 = '''        AppManager.getInstance().addActivity(this);
+        init();
+    }'''
+    assert t.count(a2) == 1, 'BaseActivity init 锚点未命中 %d' % t.count(a2)
+    t = t.replace(a2, '''        AppManager.getInstance().addActivity(this);
+        try {
+            init();
+        } catch (Throwable tkTh2) {   // tkU201：init 异常不再闪退
+            android.util.Log.e("tkU201", "init failed: " + getClass().getName(), tkTh2);
+        }
+    }''', 1)
+    write_text(p, t)
+    log('  + BaseActivity.onCreate 加 UI 硬兜底（inflate/init 失败不闪退）')
+
+    p2 = jp('app/src/main/java/com/github/tvbox/osc/ui/activity/SettingActivity.java')
+    t2 = read_text(p2)
+    a3 = '''    protected boolean shouldRefreshAutoSize() {
+        return true;
+    }'''
+    if t2.count(a3) == 1:
+        t2 = t2.replace(a3, '''    protected boolean shouldRefreshAutoSize() {
+        return false;   // tkU201：设置页不做 autosize 重算，避免重设 density 时崩
+    }''', 1)
+        write_text(p2, t2)
+        log('  + SettingActivity.shouldRefreshAutoSize -> false')
+    else:
+        log('  ! SettingActivity 锚点未命中，跳过')
+
+
+def apply_settings_pristine():
+    """U198：设置页点进去就闪退，静态排查全部排除（Activity/布局/id/dimen/XML 合法性均正常），
+    无法从代码侧定位，直接把这一个页面的两个文件整体还原成官方原版：
+    设置页回到基线行为（下载位置/渲染手选等这几项会一起回到原样），先保证能进得去。
+    其余任何功能都不受影响。"""
+    import base64 as _b64
+    write_text(jp("app/src/main/res/layout/fragment_model.xml"),
+               _b64.b64decode(TK_SETTINGS_XML_B64).decode("utf-8"))
+    write_text(jp("app/src/main/java/com/github/tvbox/osc/ui/fragment/ModelSettingFragment.java"),
+               _b64.b64decode(TK_SETTINGS_JAVA_B64).decode("utf-8"))
+    log("  + 设置页两个文件已还原为官方原版")
+    # 原版 Fragment 依赖 PlayerHelper.getRenderName，之前渲染改造时删掉了，这里补回来
+    ph = jp("app/src/main/java/com/github/tvbox/osc/util/PlayerHelper.java")
+    t = read_text(ph)
+    if 'tkU198 getRenderName' not in t:
+        a = '    public static String getScaleName(int screenScaleType) {'
+        if t.count(a) == 1:
+            add = ('    // tkU198 getRenderName：设置页原版渲染选择要用\n'
+                   '    public static String getRenderName(int renderType) {\n'
+                   '        return renderType == 1 ? "SurfaceView" : "TextureView";\n'
+                   '    }\n\n')
+            t = t.replace(a, add + a, 1)
+            write_text(ph, t)
+            log('  + PlayerHelper 补回 getRenderName')
+
+
+# ============================================================================
+# U225：点「设置」直接闪退 —— 真凶找到，是骨架自己的空列表越界
+#   链路：
+#     ① ApiConfig.parseJson 里才调 OkGoHelper.setDnsList() 填充 DoH 列表；
+#        配置解析一旦提前失败（首页加载不出来那种情况），这一行根本没执行，
+#        dnsHttpsList 始终是初始的空 ArrayList。
+#     ② U190 起 initDnsOverHttps() 在「DoH 关闭」时提前 return，也不再填这个列表。
+#     ③ 设置页第一屏有一行：tvDns.setText(dnsHttpsList.get(Hawk.get(DOH_URL, 0)))
+#        —— 列表空 → get(0) → IndexOutOfBoundsException → 进设置页必崩。
+#   这就是「首页源一不正常，设置页就闪退」的同一根因，两个症状一个病。
+#   修法（只动骨架，不碰任何源、不改用户配置）：
+#     · 列表声明处就带一个「关闭」，任何时刻都不为空；
+#     · initDnsOverHttps 提前 return 前也把列表铺好；
+#     · 设置页改成带界限的安全取值。
+# ============================================================================
+
+
+def apply_settings_crash_fix():
+    """U225：点「设置」直接闪退 —— 骨架自己的空列表越界。
+
+    链路：OkGoHelper.dnsHttpsList 只在 ApiConfig.parseJson 解析成功时才被填充；
+    U190 起 initDnsOverHttps 在「DoH 关闭」态又提前 return 不填。两者都不发生时
+    它就是个空 ArrayList，而设置页第一屏写的是
+        tvDns.setText(dnsHttpsList.get(Hawk.get(DOH_URL, 0)))  → get(0) 越界 → 闪退。
+    所以「首页源一不正常，点设置就崩」是同一个病。只改骨架，不碰任何源。
+    """
+    L = chr(10)
+    p = jp('app/src/main/java/com/github/tvbox/osc/util/OkGoHelper.java')
+    t = read_text(p)
+
+    if 'tkU225' in t:
+        log('  = OkGoHelper 侧已在（幂等跳过）')
+    else:
+        # ① 列表声明即带一个兜底项 + 安全取名方法
+        a1 = '    public static ArrayList<String> dnsHttpsList = new ArrayList<>();'
+        if t.count(a1) != 1:
+            fail('dnsHttpsList 锚点未命中 %d' % t.count(a1), p)
+        b1 = ('    public static ArrayList<String> dnsHttpsList = new ArrayList<>();' + L +
+              L +
+              '    static {' + L +
+              '        // tkU225：兜底项。setDnsList() 只在配置解析成功时才被调到，' + L +
+              '        //          配置没加载好时这个列表曾经是空的，设置页 get(0) 直接越界闪退' + L +
+              '        dnsHttpsList.add("关闭");' + L +
+              '    }' + L +
+              L +
+              '    /** tkU225：按序号安全取 DoH 名称，越界/为空一律回「关闭」。 */' + L +
+              '    public static String tkDnsName(int idx) {' + L +
+              '        try {' + L +
+              '            if (idx >= 0 && idx < dnsHttpsList.size()) {' + L +
+              '                String s = dnsHttpsList.get(idx);' + L +
+              '                if (s != null && !s.isEmpty()) return s;' + L +
+              '            }' + L +
+              '        } catch (Throwable ignored) {' + L +
+              '        }' + L +
+              '        return "关闭";' + L +
+              '    }')
+        t = t.replace(a1, b1, 1)
+
+        # ② DoH 关闭提前 return 前也把列表铺好
+        a2 = ('        if (dohSelector == null || dohSelector <= 0) {   // tk：U190 关闭态直接不建，走系统 DNS' + L +
+              '            dnsOverHttps = null;' + L +
+              '            return;' + L +
+              '        }')
+        if t.count(a2) != 1:
+            fail('initDnsOverHttps 锚点未命中 %d' % t.count(a2), p)
+        b2 = ('        if (dohSelector == null || dohSelector <= 0) {   // tk：U190 关闭态直接不建，走系统 DNS' + L +
+              '            dnsOverHttps = null;' + L +
+              '            try {' + L +
+              '                setDnsList();   // tkU225：不建 DoH 也要把名称列表铺好，设置页要读它' + L +
+              '            } catch (Throwable ignored) {' + L +
+              '            }' + L +
+              '            return;' + L +
+              '        }')
+        t = t.replace(a2, b2, 1)
+        write_text(p, t)
+        log('  + DoH 名称列表：声明即带「关闭」+ 关闭态也铺列表 + 安全取名方法')
+
+    # ③ 设置页那一行改成带界限取值
+    p2 = jp('app/src/main/java/com/github/tvbox/osc/ui/fragment/ModelSettingFragment.java')
+    t2 = read_text(p2)
+    if 'tkU225' in t2:
+        log('  = 设置页取值已在（幂等跳过）')
+        return
+    a3 = '        tvDns.setText(OkGoHelper.dnsHttpsList.get(Hawk.get(HawkConfig.DOH_URL, 0)));'
+    if t2.count(a3) != 1:
+        fail('设置页 tvDns 锚点未命中 %d' % t2.count(a3), p2)
+    b3 = ('        tvDns.setText(OkGoHelper.tkDnsName(Hawk.get(HawkConfig.DOH_URL, 0)));'
+          '   // tkU225：带界限取值，空列表不再越界闪退')
+    t2 = t2.replace(a3, b3, 1)
+    write_text(p2, t2)
+    log('  + 设置页 DoH 那行改成安全取值（就是点设置闪退的那一行）')
+
+
+def apply_spider_result_guard():
+    """U226：蜘蛛源（type 3，jar 里的 csp_Xxx 模板如 XBPQ）分类空白的骨架侧加固。
+
+    只做骨架该做的事，绝不碰任何模板/站点规则：
+      ① getSort 的 finally 块整体兜住 —— 蜘蛛返回 HTML/垃圾/半截 JSON 时，
+         sortJson(...)/json(...) 抛出来的异常原来会直接炸掉线程池里的线程
+         （未捕获 = 可能连带整个 APP 崩），现在一律记一行日志 + 该源返回空。
+      ② 蜘蛛返回了内容但「一个分类都没有」→ 不再把空壳丢给首页，
+         直接判定这个源这次失败（首页不会卡在只有「主页」的假状态）。
+      ③ categoryContent（点进分类看列表）同样的 finally 也兜住。
+    """
+    L = chr(10)
+    p = jp('app/src/main/java/com/github/tvbox/osc/viewmodel/SourceViewModel.java')
+    t = read_text(p)
+    if 'tkU226' in t:
+        log('  = 蜘蛛结果护栏已在（幂等跳过）')
+        return
+
+    # ① getSort：finally 里包一层 + 分类空判失败
+    a1 = ('                    } finally {' + L +
+          '                        if (sortJson != null) {' + L +
+          '                            final AbsSortXml sortXml = sortJson(sortResult, sortJson);')
+    if t.count(a1) != 1:
+        fail('getSort finally 锚点未命中 %d' % t.count(a1), p)
+    b1 = ('                    } finally {' + L +
+          '                        try {   // tkU226：蜘蛛返回垃圾时别炸线程' + L +
+          '                        if (sortJson != null) {' + L +
+          '                            final AbsSortXml sortXml = sortJson(sortResult, sortJson);' + L +
+          '                            // tkU226：解析彻底失败，或「没分类也没内容」的空壳，当这次失败处理；' + L +
+          '                            //          有分类或能拿到片子就照原样往下走，不改变正常源的行为' + L +
+          '                            if (sortXml == null) {' + L +
+          '                                throw new IllegalStateException("spider sort parse failed: " + sourceKey);' + L +
+          '                            }' + L +
+          '                            if ((sortXml.classes == null || sortXml.classes.sortList == null || sortXml.classes.sortList.isEmpty())' + L +
+          '                                    && (sortXml.list == null || sortXml.list.videoList == null || sortXml.list.videoList.isEmpty())' + L +
+          '                                    && (sortXml.videoList == null || sortXml.videoList.isEmpty())) {' + L +
+          '                                throw new IllegalStateException("spider returned empty shell: " + sourceKey);' + L +
+          '                            }')
+    t = t.replace(a1, b1, 1)
+
+    a2 = ('                        } else {' + L +
+          '                            postSortResult(sourceKey, null);' + L +
+          '                        }' + L +
+          '                        try {' + L +
+          '                            executor.shutdown();')
+    if t.count(a2) != 1:
+        fail('getSort 收尾锚点未命中 %d' % t.count(a2), p)
+    b2 = ('                        } else {' + L +
+          '                            postSortResult(sourceKey, null);' + L +
+          '                        }' + L +
+          '                        } catch (Throwable tkU226e) {   // tkU226：蜘蛛脚本异常/返回无法解析 → 只让这个源空' + L +
+          '                            LOG.i("echo--spider-sort-guard--" + sourceKey + "--" + tkU226e.getClass().getSimpleName() + ":" + tkU226e.getMessage());' + L +
+          '                            try {' + L +
+          '                                postSortResult(sourceKey, null);' + L +
+          '                            } catch (Throwable ignored) {' + L +
+          '                            }' + L +
+          '                        }' + L +
+          '                        try {' + L +
+          '                            executor.shutdown();')
+    t = t.replace(a2, b2, 1)
+
+    # ② categoryContent：finally 里同样兜住
+    a3 = ('                    } finally {' + L +
+          '                        executor.shutdown();' + L +
+          '                        if (json != null) {' + L +
+          '                            json(listResult, json,homeSourceBean.getKey());')
+    if t.count(a3) != 1:
+        fail('categoryContent finally 锚点未命中 %d' % t.count(a3), p)
+    b3 = ('                    } finally {' + L +
+          '                        try {   // tkU226：蜘蛛返回无法解析的内容时别炸线程' + L +
+          '                            executor.shutdown();' + L +
+          '                            if (json != null) {' + L +
+          '                                json(listResult, json,homeSourceBean.getKey());')
+    t = t.replace(a3, b3, 1)
+
+    a4 = ('                            json(listResult, json,homeSourceBean.getKey());' + L +
+          '                        } else {' + L +
+          '                            listResult.postValue(null);' + L +
+          '                        }' + L +
+          '                    }')
+    if t.count(a4) != 1:
+        fail('categoryContent 收尾锚点未命中 %d' % t.count(a4), p)
+    b4 = ('                            json(listResult, json,homeSourceBean.getKey());' + L +
+          '                            } else {' + L +
+          '                                listResult.postValue(null);' + L +
+          '                            }' + L +
+          '                        } catch (Throwable tkU226e) {' + L +
+          '                            LOG.i("echo--spider-list-guard--" + homeSourceBean.getKey() + "--" + tkU226e.getClass().getSimpleName() + ":" + tkU226e.getMessage());' + L +
+          '                            try {' + L +
+          '                                listResult.postValue(null);' + L +
+          '                            } catch (Throwable ignored) {' + L +
+          '                            }' + L +
+          '                        }' + L +
+          '                    }')
+    t = t.replace(a4, b4, 1)
+
+    write_text(p, t)
+    log('  + 蜘蛛结果护栏：首页分类空/解析炸 → 该源空；分类列表解析炸 → 空列表')
+
+
+def apply_portrait_more_slots():
+    """U227：竖屏底栏重排 —— 片头/片尾 收进「更多」，重播直接露出来。
+
+    竖屏宽度就那么多，片头/片尾是两组「00:00 槽 + 汉字」，一共占掉 4 个格子；
+    重播反而是最常点的，却被挤掉。改成：
+      竖屏：上集/下集/重播/倍速/投屏/字幕/弹幕/旋屏/更多，片头片尾进「更多」
+      横屏：一个不动，片头片尾照旧在底栏
+    """
+    L = chr(10)
+    p = jp('app/src/main/java/com/github/tvbox/osc/player/controller/VodController.java')
+    t = read_text(p)
+    if 'tkU227' in t:
+        log('  = 竖屏重排已在（幂等跳过）')
+        return
+
+    # ① 竖屏分支：重播出来，片头片尾（连 00:00 槽）收起
+    a1 = '            if (mPlayerRetry != null) mPlayerRetry.setVisibility(GONE);   // tk：竖屏 9 格不含重播'
+    if t.count(a1) != 1:
+        fail('竖屏重播锚点未命中 %d' % t.count(a1), p)
+    b1 = ('            if (mPlayerRetry != null) mPlayerRetry.setVisibility(VISIBLE);   // tkU227：竖屏直接给重播' + L +
+          '            // tkU227：片头/片尾（含 00:00 槽）竖屏收进「更多」，腾出来的宽度给重播')
+    t = t.replace(a1, b1, 1)
+
+    a2 = ('            mPlayerSpeedBtn.setVisibility(VISIBLE);' + L +
+          '            mPlayerTimeStartBtn.setVisibility(VISIBLE);' + L +
+          '            mPlayerTimeSkipBtn.setVisibility(VISIBLE);' + L +
+          '            tkSetSlotVisible(R.id.tk_slot_start, true);' + L +
+          '            tkSetSlotVisible(R.id.tk_slot_end, true);')
+    if t.count(a2) != 1:
+        fail('竖屏片头片尾锚点未命中 %d' % t.count(a2), p)
+    b2 = ('            mPlayerSpeedBtn.setVisibility(VISIBLE);' + L +
+          '            mPlayerTimeStartBtn.setVisibility(GONE);   // tkU227' + L +
+          '            mPlayerTimeSkipBtn.setVisibility(GONE);   // tkU227' + L +
+          '            tkSetSlotVisible(R.id.tk_slot_start, false);   // tkU227：槽跟汉字一起收' + L +
+          '            tkSetSlotVisible(R.id.tk_slot_end, false);')
+    t = t.replace(a2, b2, 1)
+
+    # ② 播放开始（STATE_PREPARED）会把片头片尾又放出来，这里要认竖屏
+    a3 = ('''        } else {
+            mPlayerSpeedBtn.setVisibility(View.VISIBLE);
+            mPlayerTimeStartEndText.setVisibility(GONE);
+            mPlayerTimeStartBtn.setVisibility(View.VISIBLE);
+            mPlayerTimeSkipBtn.setVisibility(View.VISIBLE);
+            mPlayerTimeResetBtn.setVisibility(View.VISIBLE);
+            tkSetSlotVisible(R.id.tk_slot_start, true);
+            tkSetSlotVisible(R.id.tk_slot_end, true);
+        }''')
+    if t.count(a3) != 1:
+        fail('hideLiveAboutBtn 锚点未命中 %d' % t.count(a3), p)
+    b3 = ('''        } else {
+            mPlayerSpeedBtn.setVisibility(View.VISIBLE);
+            mPlayerTimeStartEndText.setVisibility(GONE);
+            // tkU227：片头/片尾 在竖屏归「更多」，起播这里别又把它们塞回底栏
+            boolean tkU227P = getResources().getConfiguration().orientation == Configuration.ORIENTATION_PORTRAIT;
+            mPlayerTimeStartBtn.setVisibility(tkU227P ? View.GONE : View.VISIBLE);
+            mPlayerTimeSkipBtn.setVisibility(tkU227P ? View.GONE : View.VISIBLE);
+            mPlayerTimeResetBtn.setVisibility(tkU227P ? View.GONE : View.VISIBLE);
+            tkSetSlotVisible(R.id.tk_slot_start, !tkU227P);
+            tkSetSlotVisible(R.id.tk_slot_end, !tkU227P);
+        }''')
+    t = t.replace(a3, b3, 1)
+
+    # ③ 横屏分支：重播显式给回（原来只在竖屏设 GONE，切回横屏可能一直不回来）
+    a4 = ('        mParseRoot.setVisibility(showParse ? VISIBLE : GONE);' + L +
+          '        mPlayrefresh.setVisibility(VISIBLE);')
+    if t.count(a4) != 1:
+        fail('横屏分支锚点未命中 %d' % t.count(a4), p)
+    b4 = ('        mParseRoot.setVisibility(showParse ? VISIBLE : GONE);' + L +
+          '        if (mPlayerRetry != null) mPlayerRetry.setVisibility(VISIBLE);   // tkU227：横屏本来就有重播' + L +
+          '        mPlayrefresh.setVisibility(VISIBLE);')
+    t = t.replace(a4, b4, 1)
+
+    # ④ 竖屏「更多」弹窗补上片头/片尾入口（否则收起来就没地方设了）
+    a5 = ('''            final View[] targets = new View[]{mPlayrefresh, mPlayerBtn,
+                    mPlayerTimeResetBtn, mAudioTrackBtn, mVideoTrackBtn};
+            String[] items = {"重播", "默认播放器", "重置片头片尾", "音轨", "视轨"};''')
+    if t.count(a5) != 1:
+        fail('更多弹窗锚点未命中 %d' % t.count(a5), p)
+    b5 = ('''            final View[] targets = new View[]{mPlayerRetry, mPlayerTimeStartBtn, mPlayerTimeSkipBtn,
+                    mPlayrefresh, mPlayerBtn, mPlayerTimeResetBtn, mAudioTrackBtn, mVideoTrackBtn};
+            String[] items = {"重播", "片头", "片尾", "刷新", "默认播放器", "重置片头片尾", "音轨", "视轨"};''')
+    t = t.replace(a5, b5, 1)
+
+    write_text(p, t)
+    log('  + 竖屏底栏：片头/片尾（含槽）收进「更多」，重播直接显示；横屏不变')
+    log('  + 竖屏「更多」新增 片头 / 片尾 两项')
+
+
+def apply_surface_handoff_guard():
+    """U228：切内核后闪退（native 段）—— mpv 还贴着上一轮已经死掉的 Surface。
+
+    时序：
+      VideoView.release() → 先 mMediaPlayer.release()（mpv 只 detach、不销毁，留 10s 复用）
+                          → 再 removeView + mRenderView.release()（这块 Surface 就废了）
+      下一轮（尤其自动切内核）→ MPV initPlayer 进复用分支
+                          → 原来这里 if (mLastSurface != null && isValid) attachSurface(旧Surface)
+    旧 Surface 属于已经被移出视图树的 RenderView，TextureView 那路 release 后 isValid()
+    还可能返回 true —— 把 mpv 贴上去，vo 线程往一个没有生产者的 Surface 送帧，
+    Java 层拦不住，直接 native 段崩。
+
+    改法（只动 surface 交接，不动任何播放策略）：
+      ① 复用分支不再贴旧 Surface，先 detach，等 VideoView.addDisplay → setDisplay 送新的；
+      ② setSurface 收到 null/失效 Surface 时主动 detach（View 销毁那一刻就断开）；
+      ③ release 收尾把 mLastSurface 清空，别让下一轮再拿到上一轮的引用。
+    """
+    L = chr(10)
+    p = jp('app/src/main/java/com/github/tvbox/osc/player/MpvKernelPlayer.java')
+    t = read_text(p)
+    if 'tkU228' in t:
+        log('  = surface 交接护栏已在（幂等跳过）')
+        return
+
+    # ① 复用分支：不贴旧 Surface
+    a1 = ('                if (mLastSurface != null && mLastSurface.isValid()) MPVLib.attachSurface(mLastSurface);' + L +
+          '                applyScale();')
+    if t.count(a1) != 1:
+        fail('复用分支 anchor 未命中 %d' % t.count(a1), p)
+    b1 = ('                // tkU228：复用实例时不贴旧 Surface —— 那块属于上一轮的 RenderView，' + L +
+          '                //          已经被 VideoView.removeView 释放，贴上去就是 native 段崩。' + L +
+          '                //          新 Surface 由 VideoView.addDisplay → setDisplay 送进来' + L +
+          '                try {' + L +
+          '                    MPVLib.detachSurface();' + L +
+          '                } catch (Throwable ignored) {' + L +
+          '                }' + L +
+          '                applyScale();')
+    t = t.replace(a1, b1, 1)
+
+    # ② setSurface：null / 失效就 detach
+    a2 = ('''    public void setSurface(Surface surface) {
+        try {
+            mLastSurface = surface;   // tk：重建实例回来还得贴这块 Surface
+            if (!mInited) return;
+            if (surface != null && surface.isValid()) MPVLib.attachSurface(surface);
+        } catch (Throwable ignored) {
+        }
+    }''')
+    if t.count(a2) != 1:
+        fail('setSurface anchor 未命中 %d' % t.count(a2), p)
+    b2 = ('''    public void setSurface(Surface surface) {
+        try {
+            mLastSurface = surface;   // tk：重建实例回来还得贴这块 Surface
+            if (!mInited) return;
+            if (surface != null && surface.isValid()) {
+                MPVLib.attachSurface(surface);
+            } else {
+                // tkU228：RenderView 销毁时会送 null 进来，这时候必须断开，
+                //          否则 mpv 还往一块已经没了的 Surface 上送帧 → native 崩
+                try {
+                    MPVLib.detachSurface();
+                } catch (Throwable ignored) {
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }''')
+    t = t.replace(a2, b2, 1)
+
+    # ③ release：清掉 surface 引用
+    a3 = ('                try {' + L +
+          '                    MPVLib.detachSurface();' + L +
+          '                } catch (Throwable ignored) {' + L +
+          '                }' + L +
+          '                try {' + L +
+          '                    MPVLib.command(new String[]{"stop"});')
+    if t.count(a3) != 1:
+        fail('release anchor 未命中 %d' % t.count(a3), p)
+    b3 = ('                try {' + L +
+          '                    MPVLib.detachSurface();' + L +
+          '                } catch (Throwable ignored) {' + L +
+          '                }' + L +
+          '                mLastSurface = null;   // tkU228：这一轮的 Surface 已经废了，别留给下一轮' + L +
+          '                try {' + L +
+          '                    MPVLib.command(new String[]{"stop"});')
+    t = t.replace(a3, b3, 1)
+
+    write_text(p, t)
+    log('  + MPV surface 交接：复用不贴旧 Surface、失效即 detach、release 清引用')
+
+
+def apply_live_smooth():
+    """U229：直播卡顿 —— 两个内核的直播缓冲口径都是「没有缓冲垫」。
+
+    ① MPV 直播原来 cache=no + demuxer-readahead-secs=1：等于一帧缓冲都没有，
+       网络抖 300ms 画面就停、花屏。改成有缓冲垫但不等缓存（cache-pause=no），
+       这样既吃得下抖动，又不会越看越延迟。
+    ② EXO 直播沿用了点播的 LoadControl：起播 1.5s、**卡顿后要等 3 秒才恢复**。
+       直播抖动频繁，每次抖一下黑 3 秒，观感就是「一直在卡」。
+       直播改成 min 3s / max 15s / 起播 1s / 卡后恢复 1s，并把直播目标缓冲定在 3 秒。
+    参数全是通用量，不认任何源、不改任何源的地址或协议。
+    """
+    L = chr(10)
+
+    # ── ① MPV 直播参数（initPlayer 与实例重建两处，缩进不同）──
+    p = jp('app/src/main/java/com/github/tvbox/osc/player/MpvKernelPlayer.java')
+    t = read_text(p)
+    if 'tkU229' in t:
+        log('  = MPV 直播参数已在（幂等跳过）')
+    else:
+        a1 = ('            if (mLive) {' + L +
+              '                opt("cache", "no");' + L +
+              '                opt("demuxer-readahead-secs", "1");' + L +
+              '                opt("network-timeout", "10");' + L +
+              '            } else {')
+        if t.count(a1) != 1:
+            fail('MPV 直播锚点1未命中 %d' % t.count(a1), p)
+        b1 = ('            if (mLive) {' + L +
+              '                // tkU229：直播也要一点缓冲垫。原来 cache=no + 预读 1 秒，' + L +
+              '                //          网络抖一下画面就停；但 cache-pause 必须关，直播不能等缓存' + L +
+              '                opt("cache", "yes");' + L +
+              '                opt("cache-pause", "no");' + L +
+              '                opt("demuxer-readahead-secs", "3");' + L +
+              '                opt("cache-secs", "6");' + L +
+              '                opt("demuxer-max-bytes", "8388608");' + L +
+              '                opt("demuxer-max-back-bytes", "1048576");' + L +
+              '                opt("demuxer-thread", "yes");' + L +
+              '                opt("network-timeout", "10");' + L +
+              '            } else {')
+        t = t.replace(a1, b1, 1)
+
+        a2 = ('        if (mLive) {' + L +
+              '            opt("cache", "no");' + L +
+              '            opt("demuxer-readahead-secs", "1");' + L +
+              '            opt("network-timeout", "10");' + L +
+              '        } else {')
+        if t.count(a2) != 1:
+            fail('MPV 直播锚点2未命中 %d' % t.count(a2), p)
+        b2 = ('        if (mLive) {' + L +
+              '            // tkU229：同 initPlayer，重建实例时口径保持一致' + L +
+              '            opt("cache", "yes");' + L +
+              '            opt("cache-pause", "no");' + L +
+              '            opt("demuxer-readahead-secs", "3");' + L +
+              '            opt("cache-secs", "6");' + L +
+              '            opt("demuxer-max-bytes", "8388608");' + L +
+              '            opt("demuxer-max-back-bytes", "1048576");' + L +
+              '            opt("demuxer-thread", "yes");' + L +
+              '            opt("network-timeout", "10");' + L +
+              '        } else {')
+        t = t.replace(a2, b2, 1)
+        write_text(p, t)
+        log('  + MPV 直播：cache=yes + cache-pause=no + 预读 3s + 缓存 6s')
+
+    # ── ② EXO 直播 LoadControl ──
+    p2 = jp('app/src/main/java/com/github/tvbox/osc/player/ExoPlayer.java')
+    t2 = read_text(p2)
+    if 'tkU229' in t2:
+        log('  = EXO 直播参数已在（幂等跳过）')
+    else:
+        a3 = ('''    public ExoPlayer(Context context) {
+        super(context);
+        setLoadControl(new DefaultLoadControl.Builder()
+                .setBufferDurationsMs(10_000, 30_000, 1_500, 3_000)
+                .build());
+        setRenderersFactory(buildRenderersFactory(context));
+        LOG.i("echo-exo-low-memory-load-control");
+        memory = AudioTrackMemory.getInstance(context);
+    }''')
+        if t2.count(a3) != 1:
+            fail('ExoPlayer 构造锚点未命中 %d' % t2.count(a3), p2)
+        b3 = ('''    public ExoPlayer(Context context) {
+        this(context, false);
+    }
+
+    /** tkU229：live=true 时用直播专用的缓冲口径（卡顿后 1 秒恢复，而不是 3 秒）。 */
+    public ExoPlayer(Context context, boolean live) {
+        super(context);
+        if (live) {
+            // tkU229：直播 —— 缓冲垫 3s、上限 15s、起播 1s、**卡过之后 1s 就恢复**；
+            //          原来 afterRebuffer=3s，抖一次黑三秒，看着就是一直在卡
+            setLoadControl(new DefaultLoadControl.Builder()
+                    .setBufferDurationsMs(3_000, 15_000, 1_000, 1_000)
+                    .build());
+        } else {
+            setLoadControl(new DefaultLoadControl.Builder()
+                    .setBufferDurationsMs(10_000, 30_000, 1_500, 3_000)
+                    .build());
+        }
+        setRenderersFactory(buildRenderersFactory(context));
+        LOG.i("echo-exo-low-memory-load-control");
+        memory = AudioTrackMemory.getInstance(context);
+    }''')
+        t2 = t2.replace(a3, b3, 1)
+        write_text(p2, t2)
+        log('  + EXO 直播：缓冲 3s/15s、起播 1s、卡后恢复 1s、目标延迟 3s')
+
+    # ── ③ 工厂把 live 传下去 ──
+    p3 = jp('app/src/main/java/com/github/tvbox/osc/player/ExoMediaPlayerFactory.java')
+    t3 = read_text(p3)
+    if 'tkU229' in t3:
+        log('  = EXO 工厂已在（幂等跳过）')
+    else:
+        a4 = ('''    public static ExoMediaPlayerFactory create() {
+        return new ExoMediaPlayerFactory();
+    }
+
+    @Override
+    public ExoPlayer createPlayer(Context context) {
+        return new ExoPlayer(context);
+    }''')
+        if t3.count(a4) != 1:
+            fail('EXO 工厂锚点未命中 %d' % t3.count(a4), p3)
+        b4 = ('''    private final boolean mLive;
+
+    private ExoMediaPlayerFactory(boolean live) {
+        mLive = live;
+    }
+
+    public static ExoMediaPlayerFactory create() {
+        return new ExoMediaPlayerFactory(false);
+    }
+
+    /** tkU229：直播走直播缓冲口径。 */
+    public static ExoMediaPlayerFactory create(boolean live) {
+        return new ExoMediaPlayerFactory(live);
+    }
+
+    @Override
+    public ExoPlayer createPlayer(Context context) {
+        return new ExoPlayer(context, mLive);
+    }''')
+        t3 = t3.replace(a4, b4, 1)
+        write_text(p3, t3)
+        log('  + EXO 工厂支持 live 标记')
+
+    # ── ④ PlayerHelper 把 live 传进工厂 ──
+    p4 = jp('app/src/main/java/com/github/tvbox/osc/util/PlayerHelper.java')
+    t4 = read_text(p4)
+    if 'tkU229' in t4:
+        log('  = PlayerHelper 传参已在（幂等跳过）')
+        return
+    a5 = ('''        } else if (playerType == 2) {
+            playerFactory = ExoMediaPlayerFactory.create();
+        } else if (playerType == 3 && MpvKernelPlayer.isSupported(com.github.tvbox.osc.base.App.getInstance())) {''')
+    if t4.count(a5) != 1:
+        fail('PlayerHelper type2 锚点未命中 %d' % t4.count(a5), p4)
+    b5 = ('''        } else if (playerType == 2) {
+            playerFactory = ExoMediaPlayerFactory.create(playerCfg != null && playerCfg.optBoolean("live", false));   // tkU229
+        } else if (playerType == 3 && MpvKernelPlayer.isSupported(com.github.tvbox.osc.base.App.getInstance())) {''')
+    t4 = t4.replace(a5, b5, 1)
+
+    a6 = ('''        } else {
+            playerFactory = ExoMediaPlayerFactory.create();
+        }
+        RenderViewFactory renderViewFactory = null;''')
+    if t4.count(a6) != 1:
+        fail('PlayerHelper 兜底分支锚点未命中 %d' % t4.count(a6), p4)
+    b6 = ('''        } else {
+            playerFactory = ExoMediaPlayerFactory.create(playerCfg != null && playerCfg.optBoolean("live", false));   // tkU229
+        }
+        RenderViewFactory renderViewFactory = null;''')
+    t4 = t4.replace(a6, b6, 1)
+    write_text(p4, t4)
+    log('  + PlayerHelper：EXO 两处工厂调用带上 live 标记')
+
+
+def apply_live_framework_guard():
+    """U230：直播框架层加固（审计出来三处，都不是参数、是流程漏洞）。
+
+    ① 换台不等旧任务收尾：
+       LivePlayActivity 在「缓冲超时」时排一个 mConnectTimeoutChangeSourceRun（默认 10 秒后换源），
+       但 playChannel() 进来时并不撤它。于是在 A 台缓冲时手动切到 B 台，10 秒后那个旧任务
+       还在 B 台上执行 playNextSource() —— 表现就是「自己跳台 / 自己换源」，越急越乱。
+    ② 退出页面漏撤：
+       onDestroy 只撤了 EPG / 清晰度三个任务，换源任务没撤，退出播放页后它还会跑一轮换台逻辑。
+    ③ EXO 直播还留着回看缓冲：
+       直播没有回看需求，默认 back buffer 等于 minBuffer（3 秒），白占内存还拖时间轴；
+       直播应当「时间优先」而不是「字节优先」。
+    """
+    L = chr(10)
+
+    # ① playChannel 进来自动撤掉上一轮的换源任务
+    p = jp('app/src/main/java/com/github/tvbox/osc/ui/activity/LivePlayActivity.java')
+    t = read_text(p)
+    if 'tkU230a' in t:
+        log('  = playChannel 清任务已在（幂等跳过）')
+    else:
+        a1 = ('''    private boolean playChannel(int channelGroupIndex, int liveChannelIndex, boolean changeSource) {
+        if ((channelGroupIndex == currentChannelGroupIndex && liveChannelIndex == currentLiveChannelIndex && !changeSource)''')
+        if t.count(a1) != 1:
+            fail('playChannel 锚点未命中 %d' % t.count(a1), p)
+        b1 = ('''    private boolean playChannel(int channelGroupIndex, int liveChannelIndex, boolean changeSource) {
+        // tkU230a：换台先把上一轮排的「缓冲超时自动换源」撤掉，否则旧任务会在新台上再换一次
+        mHandler.removeCallbacks(mConnectTimeoutChangeSourceRun);
+        if ((channelGroupIndex == currentChannelGroupIndex && liveChannelIndex == currentLiveChannelIndex && !changeSource)''')
+        t = t.replace(a1, b1, 1)
+        write_text(p, t)
+        log('  + 换台即撤掉待执行的自动换源任务')
+
+    # ② 退出页面把换源任务也撤掉
+    t = read_text(p)
+    if 'tkU230b' in t:
+        log('  = onDestroy 清任务已在（幂等跳过）')
+    else:
+        a2 = ('''        mHandler.removeCallbacks(mLoadEpgRun);
+        mHandler.removeCallbacks(mUpdateResolutionInfoRun);
+        mHandler.removeCallbacks(mHideResolutionInfoRun);
+    }''')
+        if t.count(a2) != 1:
+            fail('onDestroy 锚点未命中 %d' % t.count(a2), p)
+        b2 = ('''        mHandler.removeCallbacks(mLoadEpgRun);
+        mHandler.removeCallbacks(mUpdateResolutionInfoRun);
+        mHandler.removeCallbacks(mHideResolutionInfoRun);
+        mHandler.removeCallbacks(mConnectTimeoutChangeSourceRun);   // tkU230b：退出后别再跑换台逻辑
+    }''')
+        t = t.replace(a2, b2, 1)
+        write_text(p, t)
+        log('  + 退出直播页撤掉自动换源任务')
+
+    # ③ EXO 直播：不留回看缓冲 + 时间优先
+    p2 = jp('app/src/main/java/com/github/tvbox/osc/player/ExoPlayer.java')
+    t2 = read_text(p2)
+    if 'tkU230c' in t2:
+        log('  = 直播缓冲口径已在（幂等跳过）')
+        return
+    a3 = ('''            setLoadControl(new DefaultLoadControl.Builder()
+                    .setBufferDurationsMs(3_000, 15_000, 1_000, 1_000)
+                    .build());''')
+    if t2.count(a3) != 1:
+        fail('EXO 直播 LoadControl 锚点未命中 %d' % t2.count(a3), p2)
+    b3 = ('''            setLoadControl(new DefaultLoadControl.Builder()
+                    .setBufferDurationsMs(3_000, 15_000, 1_000, 1_000)
+                    .setBackBuffer(2_500, false)                  // tkU230c：直播不留回看，省内存也少拖一秒
+                    .setPrioritizeTimeOverSizeThresholds(true)    // tkU230c：直播保时间轴，别为堆字节往后拖
+                    .build());''')
+    t2 = t2.replace(a3, b3, 1)
+    write_text(p2, t2)
+    log('  + EXO 直播：back buffer 2.5s、时间优先')
+
+
+def apply_kernel_prejudge():
+    """U231：起播前按容器后缀预判内核，把「必然失败一次再切」提前避开。
+
+    现状流程：拿当前内核去试 → 失败 → 提示「内核不支持」→ 切内核 → 重新起播，
+    来回 3~5 秒，而且每切一次都要 release + 重建播放器（最容易出事的一步）。
+    EXO 根本不支持 rmvb/rm/wmv/avi/vob/iso/divx/ogm 这些容器，这类地址是「必然失败」，
+    不如起播前就从对的内核开始。
+
+    约束（不越界）：
+      · 只认 URL 路径段的末尾后缀（先剥 query 和 fragment），后缀命中才判，零模糊匹配；
+      · 含 m3u8 / hls 的地址一律不预判（EXO 更合适，且大量直链没有后缀）；
+      · .mpd / DASH 仍走原有的强制 EXO 分支，这里不重复管；
+      · 只改 mVodPlayerCfg 这个内存深拷贝（PlayFragment 里是 new JSONObject(...)），
+        不写回 mVodInfo.playerCfg，退出重进还是用户自己选的内核；
+      · 如果这台机器没有可用 MPV，PlayerHelper 里自然回落 EXO，不会卡死；
+      · 预判后仍然保留 tkAutoEngineSwitch 的一次性兜底，方向照样能切回来。
+    """
+    p = jp('app/src/main/java/com/github/tvbox/osc/ui/fragment/PlayFragment.java')
+    t = read_text(p)
+    if 'tkU231' in t:
+        log('  = 内核预判已在（幂等跳过）')
+        return
+
+    a1 = ('''                        } else {
+                            PlayerHelper.updateCfg(mVideoView, mVodPlayerCfg);
+                        }''')
+    if t.count(a1) != 1:
+        fail('updateCfg 兜底分支锚点未命中 %d' % t.count(a1), p)
+    b1 = ('''                        } else {
+                            // tkU231：按容器后缀预判内核，避开「必然失败一次再切」的 3~5 秒
+                            try {
+                                int tkGuess = tkGuessKernelByUrl(url);
+                                if (tkGuess > 0 && mVodPlayerCfg != null
+                                        && mVodPlayerCfg.optInt("pl", 3) != tkGuess) {
+                                    mVodPlayerCfg.put("pl", tkGuess);   // 只改内存副本
+                                    LOG.i("echo-kernel-prejudge: pl -> " + tkGuess);
+                                }
+                            } catch (Throwable ignored) {
+                            }
+                            PlayerHelper.updateCfg(mVideoView, mVodPlayerCfg);
+                        }''')
+    t = t.replace(a1, b1, 1)
+
+    a2 = '    private boolean tkAutoEngineSwitch(String err) {'
+    if t.count(a2) != 1:
+        fail('tkAutoEngineSwitch 锚点未命中 %d' % t.count(a2), p)
+    b2 = '''    /** tkU231：按容器后缀预判内核。返回 -1 = 不预判；3 = MPV；2 = EXO。
+     *  只认路径段末尾后缀（剥掉 ?query 与 #fragment），命中明确集合才判，不做模糊匹配。
+     *  含 m3u8/hls 直接不判 —— EXO 对 HLS 更合适，而且这类直链大多没有后缀。 */
+    private static int tkGuessKernelByUrl(String url) {
+        if (url == null || url.length() == 0) return -1;
+        try {
+            if (tkLooksHls(url)) return -1;
+            String s = url.toLowerCase();
+            int q = s.indexOf('?');
+            if (q >= 0) s = s.substring(0, q);
+            int h = s.indexOf('#');
+            if (h >= 0) s = s.substring(0, h);
+            if (s.endsWith(".rmvb") || s.endsWith(".rm") || s.endsWith(".wmv")
+                    || s.endsWith(".avi") || s.endsWith(".vob") || s.endsWith(".iso")
+                    || s.endsWith(".divx") || s.endsWith(".ogm")) {
+                return 3;   // 这些容器 EXO 没有解复用器，直上 MPV
+            }
+        } catch (Throwable ignored) {
+        }
+        return -1;
+    }
+
+''' + a2
+    t = t.replace(a2, b2, 1)
+    write_text(p, t)
+    log('  + 起播前按容器后缀预判内核（rmvb/rm/wmv/avi/vob/iso/divx/ogm → MPV；HLS 不预判）')
+
+
+def apply_kernel_prejudge_protocol():
+    """U232：把 U231 的预判补齐「协议硬边界」。
+
+    U231 只看了文件后缀，漏了三种协议：包内 build.gradle 里没有 media3-exoplayer-rtsp，
+    media3 本身也没有 RTMP / RTP 传输，所以 rtsp:// rtmp:// rtp:// 这几种地址
+    交给 EXO 是「必然失败」，和后缀预判是同一件事，只是判据在 scheme 上。
+
+    另外 .asf 与 .wmv 同族（都是 ASF 容器），EXO 没有 ASF 解复用器，一并归到 MPV。
+    """
+    p = jp('app/src/main/java/com/github/tvbox/osc/ui/fragment/PlayFragment.java')
+    t = read_text(p)
+    if 'tkU232' in t:
+        log('  = 协议预判已在（幂等跳过）')
+        return
+
+    a1 = '''    private static int tkGuessKernelByUrl(String url) {
+        if (url == null || url.length() == 0) return -1;
+        try {
+            if (tkLooksHls(url)) return -1;'''
+    if t.count(a1) != 1:
+        fail('tkGuessKernelByUrl 锚点未命中 %d' % t.count(a1), p)
+    b1 = '''    private static int tkGuessKernelByUrl(String url) {
+        if (url == null || url.length() == 0) return -1;
+        try {
+            String tkLow = url.toLowerCase();
+            // tkU232：协议硬边界 —— 包内没有 media3 的 RTSP 扩展，media3 也没有 RTMP/RTP 传输，
+            //          这几种地址交给 EXO 是必然失败，直上 MPV。
+            if (tkLow.startsWith("rtsp://") || tkLow.startsWith("rtmp://")
+                    || tkLow.startsWith("rtp://")) {
+                return 3;
+            }
+            if (tkLooksHls(url)) return -1;'''
+    t = t.replace(a1, b1, 1)
+
+    a2 = '''                    || s.endsWith(".divx") || s.endsWith(".ogm")) {'''
+    if t.count(a2) != 1:
+        fail('.asf 后缀锚点未命中 %d' % t.count(a2), p)
+    b2 = '''                    || s.endsWith(".divx") || s.endsWith(".ogm") || s.endsWith(".asf")) {'''
+    t = t.replace(a2, b2, 1)
+
+    write_text(p, t)
+    log('  + 协议预判：rtsp/rtmp/rtp 直上 MPV；后缀补 .asf')
+
+
+def apply_mpv_passthrough():
+    """U233：按设备真实能力打开 MPV 的 HDR 直通与音频直通。
+
+    为什么要有能力判断，而不是无脑写死：
+      · target-colorspace-hint=yes 让 mpv 把 HDR 元数据交给系统，不再自己 tone-map 成 SDR。
+        屏幕上真支持 HDR 才有意义；不支持还硬发 HDR dataspace，部分盒子上会闪屏/黑屏。
+        → 只在 Display.getHdrCapabilities() 报出至少一种 HDR 类型时才设（API 24+）。
+      · audio-spdif 把 AC3/EAC3/DTS 原码流直通给功放/电视，解码交给功放，声音更纯。
+        但设备如果既不支持直通、又没有对应解码器，就会「没声音」——这是最容易踩的坑。
+        → 只在 AudioTrack.isDirectPlaybackSupported() 对该编码返回 true 时才加进列表
+          （API 29+）。判断不出来的版本一项都不加，宁可维持现状也不制造哑巴。
+
+    结果：设备支持就开，不支持就完全维持原来的行为 —— 不存在「开了反而更差」。
+    libmpv 0.5.1 内含 FFmpeg 7.1 / libplacebo，mpv 版本够新，target-colorspace-hint 认这个名。
+    """
+    p = jp('app/src/main/java/com/github/tvbox/osc/player/MpvKernelPlayer.java')
+    t = read_text(p)
+    if 'tkU233' in t:
+        log('  = HDR/音频直通已在（幂等跳过）')
+        return
+
+    # 1) import 补齐
+    a_imp = 'import android.os.Looper;\n'
+    if t.count(a_imp) != 1:
+        fail('import 锚点未命中 %d' % t.count(a_imp), p)
+    t = t.replace(a_imp,
+                  'import android.media.AudioAttributes;\n'
+                  'import android.media.AudioFormat;\n'
+                  'import android.media.AudioTrack;\n'
+                  'import android.os.Looper;\n'
+                  'import android.view.Display;\n'
+                  'import android.view.WindowManager;\n', 1)
+
+    # 2) 在 opt("vo","gpu") 之后挂能力判定
+    a1 = '            opt("vo", "gpu");   // tk：U164 流畅优先 —— gpu 后端比 gpu-next 稳、开销低\n'
+    if t.count(a1) != 1:
+        fail('vo=gpu 锚点未命中 %d' % t.count(a1), p)
+    b1 = a1 + '            tkApplyPassthrough();   // tkU233：HDR / 音频直通，按设备能力开\n'
+    t = t.replace(a1, b1, 1)
+
+    # 3) 新增能力判定方法，挂在 opt() 方法之前
+    a2 = '    private void opt(String key, String value) {'
+    if t.count(a2) != 1:
+        fail('opt() 锚点未命中 %d' % t.count(a2), p)
+    b2 = '''    /** tkU233：HDR 直通。屏幕不支持就不设，保持原来的 SDR 映射行为。 */
+    private void tkApplyPassthrough() {
+        try {
+            if (Build.VERSION.SDK_INT >= 24) {
+                Display display = null;
+                try {
+                    WindowManager wm = (WindowManager) mAppContext.getSystemService(Context.WINDOW_SERVICE);
+                    if (wm != null) display = wm.getDefaultDisplay();
+                } catch (Throwable ignored) {
+                }
+                if (display != null) {
+                    Display.HdrCapabilities hc = display.getHdrCapabilities();
+                    int[] types = hc == null ? null : hc.getSupportedHdrTypes();
+                    if (types != null && types.length > 0) {
+                        opt("target-colorspace-hint", "yes");
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= 29) {
+                StringBuilder sb = new StringBuilder();
+                sb.append(tkSpdifItem("ac3", AudioFormat.ENCODING_AC3));
+                sb.append(tkSpdifItem("eac3", AudioFormat.ENCODING_E_AC3));
+                sb.append(tkSpdifItem("dts", AudioFormat.ENCODING_DTS));
+                String list = sb.toString();
+                if (list.startsWith(",")) list = list.substring(1);
+                if (list.length() > 0) {
+                    opt("audio-spdif", list);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 设备能直通这个编码就返回 ",名字"，否则返回空串。 */
+    private static String tkSpdifItem(String name, int encoding) {
+        try {
+            AudioFormat format = new AudioFormat.Builder()
+                    .setEncoding(encoding)
+                    .setSampleRate(48000)
+                    .setChannelMask(AudioFormat.CHANNEL_OUT_5POINT1)
+                    .build();
+            AudioAttributes attrs = new AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                    .build();
+            if (AudioTrack.isDirectPlaybackSupported(format, attrs)) return "," + name;
+        } catch (Throwable ignored) {
+        }
+        return "";
+    }
+
+''' + a2
+    t = t.replace(a2, b2, 1)
+    write_text(p, t)
+    log('  + MPV 按能力开 HDR 直通（有 HDR 屏幕才设）+ 音频直通（只列设备真能直通的编码）')
+
+
+TK_SETTINGS_REVERTED = True   # U198：设置页还原官方原版
+
+TK_SETTINGS_XML_B64 = (
+"PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0idXRmLTgiPz4KPEZyYW1lTGF5b3V0IHhtbG5z"
+"OmFuZHJvaWQ9Imh0dHA6Ly9zY2hlbWFzLmFuZHJvaWQuY29tL2Fway9yZXMvYW5kcm9pZCIKICAg"
+"ICAgICBhbmRyb2lkOmxheW91dF93aWR0aD0ibWF0Y2hfcGFyZW50IgogICAgICAgIGFuZHJvaWQ6"
+"bGF5b3V0X2hlaWdodD0ibWF0Y2hfcGFyZW50IgogICAgICAgIGFuZHJvaWQ6cGFkZGluZz0iQGRp"
+"bWVuL3ZzXzIwIj4KCiAgICA8U2Nyb2xsVmlldwogICAgICAgICAgICBhbmRyb2lkOmxheW91dF93"
+"aWR0aD0ibWF0Y2hfcGFyZW50IgogICAgICAgICAgICBhbmRyb2lkOmxheW91dF9oZWlnaHQ9Indy"
+"YXBfY29udGVudCIKICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfZ3Jhdml0eT0idG9wfGNlbnRl"
+"cl9ob3Jpem9udGFsIgogICAgICAgICAgICBhbmRyb2lkOmZvY3VzYWJsZT0iZmFsc2UiCiAgICAg"
+"ICAgICAgIGFuZHJvaWQ6Zm9jdXNhYmxlSW5Ub3VjaE1vZGU9ImZhbHNlIgogICAgICAgICAgICBh"
+"bmRyb2lkOnNjcm9sbGJhcnM9Im5vbmUiPgoKICAgICAgICA8TGluZWFyTGF5b3V0CiAgICAgICAg"
+"ICAgICAgICBhbmRyb2lkOmxheW91dF93aWR0aD0ibWF0Y2hfcGFyZW50IgogICAgICAgICAgICAg"
+"ICAgYW5kcm9pZDpsYXlvdXRfaGVpZ2h0PSJ3cmFwX2NvbnRlbnQiCiAgICAgICAgICAgICAgICBh"
+"bmRyb2lkOmxheW91dF9ncmF2aXR5PSJ0b3B8Y2VudGVyX2hvcml6b250YWwiCiAgICAgICAgICAg"
+"ICAgICBhbmRyb2lkOmNsaXBDaGlsZHJlbj0iZmFsc2UiCiAgICAgICAgICAgICAgICBhbmRyb2lk"
+"OmNsaXBUb1BhZGRpbmc9ImZhbHNlIgogICAgICAgICAgICAgICAgYW5kcm9pZDpmb2N1c2FibGU9"
+"ImZhbHNlIgogICAgICAgICAgICAgICAgYW5kcm9pZDpmb2N1c2FibGVJblRvdWNoTW9kZT0iZmFs"
+"c2UiCiAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF9tYXJnaW5Ub3A9IkBkaW1lbi92c18x"
+"MCIKICAgICAgICAgICAgICAgIGFuZHJvaWQ6b3JpZW50YXRpb249InZlcnRpY2FsIj4KCiAgICAg"
+"ICAgICAgIDxMaW5lYXJMYXlvdXQKICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmlkPSJAK2lk"
+"L2xsRGVidWciCiAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfd2lkdGg9Im1hdGNo"
+"X3BhcmVudCIKICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF9oZWlnaHQ9IkBkaW1l"
+"bi92c181MCIKICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF9tYXJnaW5Cb3R0b209"
+"IkBkaW1lbi92c18xMCIKICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmJhY2tncm91bmQ9IkBk"
+"cmF3YWJsZS9zaGFwZV9zZXR0aW5nX21vZGVsX2ZvY3VzIgogICAgICAgICAgICAgICAgICAgIGFu"
+"ZHJvaWQ6Zm9jdXNhYmxlPSJ0cnVlIgoKICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmdyYXZp"
+"dHk9ImNlbnRlcl92ZXJ0aWNhbCIKICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOm9yaWVudGF0"
+"aW9uPSJob3Jpem9udGFsIgogICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6cGFkZGluZ0xlZnQ9"
+"IkBkaW1lbi92c18yMCIKICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOnBhZGRpbmdSaWdodD0i"
+"QGRpbWVuL3ZzXzIwIgogICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6dmlzaWJpbGl0eT0iZ29u"
+"ZSI+CgogICAgICAgICAgICAgICAgPFRleHRWaWV3CiAgICAgICAgICAgICAgICAgICAgICAgIGFu"
+"ZHJvaWQ6bGF5b3V0X3dpZHRoPSJ3cmFwX2NvbnRlbnQiCiAgICAgICAgICAgICAgICAgICAgICAg"
+"IGFuZHJvaWQ6bGF5b3V0X2hlaWdodD0id3JhcF9jb250ZW50IgogICAgICAgICAgICAgICAgICAg"
+"ICAgICBhbmRyb2lkOnRleHQ9Iuiwg+ivleaooeW8jyIKICAgICAgICAgICAgICAgICAgICAgICAg"
+"YW5kcm9pZDp0ZXh0Q29sb3I9IkBhbmRyb2lkOmNvbG9yL3doaXRlIgogICAgICAgICAgICAgICAg"
+"ICAgICAgICBhbmRyb2lkOnRleHRTaXplPSJAZGltZW4vdHNfMjQiIC8+CgogICAgICAgICAgICAg"
+"ICAgPFNwYWNlCiAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X3dpZHRoPSIw"
+"ZHAiCiAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X2hlaWdodD0id3JhcF9j"
+"b250ZW50IgogICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF93ZWlnaHQ9IjEi"
+"IC8+CgogICAgICAgICAgICAgICAgPFRleHRWaWV3CiAgICAgICAgICAgICAgICAgICAgICAgIGFu"
+"ZHJvaWQ6aWQ9IkAraWQvdHZEZWJ1Z09wZW4iCiAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJv"
+"aWQ6bGF5b3V0X3dpZHRoPSJ3cmFwX2NvbnRlbnQiCiAgICAgICAgICAgICAgICAgICAgICAgIGFu"
+"ZHJvaWQ6bGF5b3V0X2hlaWdodD0id3JhcF9jb250ZW50IgogICAgICAgICAgICAgICAgICAgICAg"
+"ICBhbmRyb2lkOnRleHQ9IuWFsyIKICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDp0ZXh0"
+"Q29sb3I9IkBhbmRyb2lkOmNvbG9yL3doaXRlIgogICAgICAgICAgICAgICAgICAgICAgICBhbmRy"
+"b2lkOnRleHRTaXplPSJAZGltZW4vdHNfMjQiIC8+CgogICAgICAgICAgICAgICAgPFRleHRWaWV3"
+"CiAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X3dpZHRoPSJ3cmFwX2NvbnRl"
+"bnQiCiAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X2hlaWdodD0id3JhcF9j"
+"b250ZW50IgogICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF9tYXJnaW5TdGFy"
+"dD0iQGRpbWVuL3ZzXzEwIgogICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF9t"
+"YXJnaW5MZWZ0PSJAZGltZW4vdnNfMTAiCiAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6"
+"dGV4dD0iPiIKICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDp0ZXh0Q29sb3I9IkBhbmRy"
+"b2lkOmNvbG9yL3doaXRlIgogICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOnRleHRTaXpl"
+"PSJAZGltZW4vdHNfMzAiIC8+CiAgICAgICAgICAgIDwvTGluZWFyTGF5b3V0PgoKICAgICAgICAg"
+"ICAgPExpbmVhckxheW91dAogICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfd2lkdGg9Im1h"
+"dGNoX3BhcmVudCIKICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X2hlaWdodD0iQGRpbWVu"
+"L3ZzXzYwIgogICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfbWFyZ2luQm90dG9tPSJAZGlt"
+"ZW4vdnNfMTAiCiAgICAgICAgICAgICAgICBhbmRyb2lkOmZvY3VzYWJsZT0iZmFsc2UiCiAgICAg"
+"ICAgICAgICAgICBhbmRyb2lkOm9yaWVudGF0aW9uPSJob3Jpem9udGFsIj4KICAgICAgICAgICAg"
+"ICAgIDxMaW5lYXJMYXlvdXQKICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmlkPSJAK2lkL2xs"
+"QXBpIgogICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X3dpZHRoPSJAZGltZW4vdnNf"
+"MCIKICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF9oZWlnaHQ9Im1hdGNoX3BhcmVu"
+"dCIKICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF9tYXJnaW5FbmQ9IkBkaW1lbi92"
+"c181IgogICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X21hcmdpblJpZ2h0PSJAZGlt"
+"ZW4vdnNfNSIKICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF93ZWlnaHQ9IjMuMDgi"
+"CiAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpiYWNrZ3JvdW5kPSJAZHJhd2FibGUvc2hhcGVf"
+"c2V0dGluZ19tb2RlbF9mb2N1cyIKICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmZvY3VzYWJs"
+"ZT0idHJ1ZSIKICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmdyYXZpdHk9ImNlbnRlcl92ZXJ0"
+"aWNhbCIKICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOm9yaWVudGF0aW9uPSJob3Jpem9udGFs"
+"IgogICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6cGFkZGluZ0xlZnQ9IkBkaW1lbi92c18yMCIK"
+"ICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOnBhZGRpbmdSaWdodD0iQGRpbWVuL3ZzXzIwIj4K"
+"CiAgICAgICAgICAgICAgICAgICAgPFRleHRWaWV3CiAgICAgICAgICAgICAgICAgICAgICAgICAg"
+"ICBhbmRyb2lkOmxheW91dF93aWR0aD0id3JhcF9jb250ZW50IgogICAgICAgICAgICAgICAgICAg"
+"ICAgICAgICAgYW5kcm9pZDpsYXlvdXRfaGVpZ2h0PSJ3cmFwX2NvbnRlbnQiCiAgICAgICAgICAg"
+"ICAgICAgICAgICAgICAgICBhbmRyb2lkOnRleHQ9IumFjee9ruWcsOWdgCIKICAgICAgICAgICAg"
+"ICAgICAgICAgICAgICAgIGFuZHJvaWQ6dGV4dENvbG9yPSJAYW5kcm9pZDpjb2xvci93aGl0ZSIK"
+"ICAgICAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6dGV4dFNpemU9IkBkaW1lbi90c18y"
+"NCIgLz4KCiAgICAgICAgICAgICAgICAgICAgPFNwYWNlCiAgICAgICAgICAgICAgICAgICAgICAg"
+"ICAgICBhbmRyb2lkOmxheW91dF93aWR0aD0iMGRwIgogICAgICAgICAgICAgICAgICAgICAgICAg"
+"ICAgYW5kcm9pZDpsYXlvdXRfaGVpZ2h0PSJ3cmFwX2NvbnRlbnQiCiAgICAgICAgICAgICAgICAg"
+"ICAgICAgICAgICBhbmRyb2lkOmxheW91dF93ZWlnaHQ9IjEiIC8+CgogICAgICAgICAgICAgICAg"
+"ICAgIDxUZXh0VmlldwogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDppZD0iQCtp"
+"ZC90dkFwaSIKICAgICAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X3dpZHRo"
+"PSJ3cmFwX2NvbnRlbnQiCiAgICAgICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91"
+"dF9oZWlnaHQ9IndyYXBfY29udGVudCIKICAgICAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJv"
+"aWQ6ZWxsaXBzaXplPSJtaWRkbGUiCiAgICAgICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lk"
+"OnNpbmdsZUxpbmU9InRydWUiCiAgICAgICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOnRl"
+"eHRDb2xvcj0iQGFuZHJvaWQ6Y29sb3Ivd2hpdGUiCiAgICAgICAgICAgICAgICAgICAgICAgICAg"
+"ICBhbmRyb2lkOnRleHRTaXplPSJAZGltZW4vdHNfMjQiIC8+CgogICAgICAgICAgICAgICAgICAg"
+"IDxUZXh0VmlldwogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfd2lk"
+"dGg9IndyYXBfY29udGVudCIKICAgICAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5"
+"b3V0X2hlaWdodD0id3JhcF9jb250ZW50IgogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5k"
+"cm9pZDpsYXlvdXRfbWFyZ2luU3RhcnQ9IkBkaW1lbi92c18xMCIKICAgICAgICAgICAgICAgICAg"
+"ICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X21hcmdpbkxlZnQ9IkBkaW1lbi92c18xMCIKICAgICAg"
+"ICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6dGV4dD0iPiIKICAgICAgICAgICAgICAgICAg"
+"ICAgICAgICAgIGFuZHJvaWQ6dGV4dENvbG9yPSJAYW5kcm9pZDpjb2xvci93aGl0ZSIKICAgICAg"
+"ICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6dGV4dFNpemU9IkBkaW1lbi90c18zMCIgLz4K"
+"ICAgICAgICAgICAgICAgIDwvTGluZWFyTGF5b3V0PgogICAgICAgICAgICAgICAgPExpbmVhckxh"
+"eW91dAogICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6aWQ9IkAraWQvbGxBcGlSaWdodEdyb3Vw"
+"IgogICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X3dpZHRoPSJAZGltZW4vdnNfMCIK"
+"ICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF9oZWlnaHQ9Im1hdGNoX3BhcmVudCIK"
+"ICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF9tYXJnaW5TdGFydD0iQGRpbWVuL3Zz"
+"XzUiCiAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfbWFyZ2luTGVmdD0iQGRpbWVu"
+"L3ZzXzUiCiAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfd2VpZ2h0PSIxIgogICAg"
+"ICAgICAgICAgICAgICAgIGFuZHJvaWQ6Zm9jdXNhYmxlPSJmYWxzZSIKICAgICAgICAgICAgICAg"
+"ICAgICBhbmRyb2lkOm9yaWVudGF0aW9uPSJob3Jpem9udGFsIj4KCiAgICAgICAgICAgICAgICAg"
+"ICAgPExpbmVhckxheW91dAogICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmlkPSJAK2lk"
+"L2xsQXBpSGlzdG9yeSIKICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfd2lk"
+"dGg9IkBkaW1lbi92c18wIgogICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF9o"
+"ZWlnaHQ9Im1hdGNoX3BhcmVudCIKICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlv"
+"dXRfbWFyZ2luRW5kPSJAZGltZW4vdnNfNSIKICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9p"
+"ZDpsYXlvdXRfbWFyZ2luUmlnaHQ9IkBkaW1lbi92c181IgogICAgICAgICAgICAgICAgICAgICAg"
+"ICBhbmRyb2lkOmxheW91dF93ZWlnaHQ9IjEiCiAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJv"
+"aWQ6YmFja2dyb3VuZD0iQGRyYXdhYmxlL3NoYXBlX3NldHRpbmdfbW9kZWxfZm9jdXMiCiAgICAg"
+"ICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6Zm9jdXNhYmxlPSJ0cnVlIgogICAgICAgICAgICAg"
+"ICAgICAgICAgICBhbmRyb2lkOmdyYXZpdHk9ImNlbnRlcl92ZXJ0aWNhbCIKICAgICAgICAgICAg"
+"ICAgICAgICAgICAgYW5kcm9pZDpvcmllbnRhdGlvbj0iaG9yaXpvbnRhbCIKICAgICAgICAgICAg"
+"ICAgICAgICAgICAgYW5kcm9pZDpwYWRkaW5nTGVmdD0iQGRpbWVuL3ZzXzIwIgogICAgICAgICAg"
+"ICAgICAgICAgICAgICBhbmRyb2lkOnBhZGRpbmdSaWdodD0iQGRpbWVuL3ZzXzIwIj4KCiAgICAg"
+"ICAgICAgICAgICAgICAgPFRleHRWaWV3CiAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6"
+"bGF5b3V0X3dpZHRoPSJ3cmFwX2NvbnRlbnQiCiAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJv"
+"aWQ6bGF5b3V0X2hlaWdodD0id3JhcF9jb250ZW50IgogICAgICAgICAgICAgICAgICAgICAgICBh"
+"bmRyb2lkOnRleHQ9IumFjee9ruWOhuWPsiIKICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9p"
+"ZDp0ZXh0Q29sb3I9IkBhbmRyb2lkOmNvbG9yL3doaXRlIgogICAgICAgICAgICAgICAgICAgICAg"
+"ICBhbmRyb2lkOnRleHRTaXplPSJAZGltZW4vdHNfMjQiIC8+CgogICAgICAgICAgICAgICAgICAg"
+"IDxTcGFjZQogICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF93aWR0aD0iMGRw"
+"IgogICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF9oZWlnaHQ9IndyYXBfY29u"
+"dGVudCIKICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfd2VpZ2h0PSIxIiAv"
+"PgoKICAgICAgICAgICAgICAgICAgICA8VGV4dFZpZXcKICAgICAgICAgICAgICAgICAgICAgICAg"
+"YW5kcm9pZDppZD0iQCtpZC90dk1lZGlhQ29kZWMxIgogICAgICAgICAgICAgICAgICAgICAgICBh"
+"bmRyb2lkOmxheW91dF93aWR0aD0id3JhcF9jb250ZW50IgogICAgICAgICAgICAgICAgICAgICAg"
+"ICBhbmRyb2lkOmxheW91dF9oZWlnaHQ9IndyYXBfY29udGVudCIKICAgICAgICAgICAgICAgICAg"
+"ICAgICAgYW5kcm9pZDp0ZXh0Q29sb3I9IkBhbmRyb2lkOmNvbG9yL3doaXRlIgogICAgICAgICAg"
+"ICAgICAgICAgICAgICBhbmRyb2lkOnRleHRTaXplPSJAZGltZW4vdHNfMjQiIC8+CgogICAgICAg"
+"ICAgICAgICAgICAgIDxUZXh0VmlldwogICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxh"
+"eW91dF93aWR0aD0id3JhcF9jb250ZW50IgogICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lk"
+"OmxheW91dF9oZWlnaHQ9IndyYXBfY29udGVudCIKICAgICAgICAgICAgICAgICAgICAgICAgYW5k"
+"cm9pZDpsYXlvdXRfbWFyZ2luU3RhcnQ9IkBkaW1lbi92c18xMCIKICAgICAgICAgICAgICAgICAg"
+"ICAgICAgYW5kcm9pZDpsYXlvdXRfbWFyZ2luTGVmdD0iQGRpbWVuL3ZzXzEwIgogICAgICAgICAg"
+"ICAgICAgICAgICAgICBhbmRyb2lkOnRleHQ9Ij4iCiAgICAgICAgICAgICAgICAgICAgICAgIGFu"
+"ZHJvaWQ6dGV4dENvbG9yPSJAYW5kcm9pZDpjb2xvci93aGl0ZSIKICAgICAgICAgICAgICAgICAg"
+"ICAgICAgYW5kcm9pZDp0ZXh0U2l6ZT0iQGRpbWVuL3RzXzMwIiAvPgogICAgICAgICAgICAgICAg"
+"ICAgIDwvTGluZWFyTGF5b3V0PgoKICAgICAgICAgICAgICAgICAgICA8TGluZWFyTGF5b3V0CiAg"
+"ICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6aWQ9IkAraWQvbGxBcGlMaW5lIgogICAgICAg"
+"ICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF93aWR0aD0iQGRpbWVuL3ZzXzAiCiAgICAg"
+"ICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X2hlaWdodD0ibWF0Y2hfcGFyZW50Igog"
+"ICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF9tYXJnaW5TdGFydD0iQGRpbWVu"
+"L3ZzXzUiCiAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X21hcmdpbkxlZnQ9"
+"IkBkaW1lbi92c181IgogICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF93ZWln"
+"aHQ9IjEiCiAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6YmFja2dyb3VuZD0iQGRyYXdh"
+"YmxlL3NoYXBlX3NldHRpbmdfbW9kZWxfZm9jdXMiCiAgICAgICAgICAgICAgICAgICAgICAgIGFu"
+"ZHJvaWQ6Zm9jdXNhYmxlPSJ0cnVlIgogICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmdy"
+"YXZpdHk9ImNlbnRlcl92ZXJ0aWNhbCIKICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpv"
+"cmllbnRhdGlvbj0iaG9yaXpvbnRhbCIKICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpw"
+"YWRkaW5nTGVmdD0iQGRpbWVuL3ZzXzIwIgogICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lk"
+"OnBhZGRpbmdSaWdodD0iQGRpbWVuL3ZzXzIwIgogICAgICAgICAgICAgICAgICAgICAgICBhbmRy"
+"b2lkOnZpc2liaWxpdHk9ImdvbmUiPgoKICAgICAgICAgICAgICAgICAgICA8VGV4dFZpZXcKICAg"
+"ICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfd2lkdGg9IndyYXBfY29udGVudCIK"
+"ICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfaGVpZ2h0PSJ3cmFwX2NvbnRl"
+"bnQiCiAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6dGV4dD0i57q/6Lev6YCJ5oupIgog"
+"ICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOnRleHRDb2xvcj0iQGFuZHJvaWQ6Y29sb3Iv"
+"d2hpdGUiCiAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6dGV4dFNpemU9IkBkaW1lbi90"
+"c18yNCIgLz4KCiAgICAgICAgICAgICAgICAgICAgPFNwYWNlCiAgICAgICAgICAgICAgICAgICAg"
+"ICAgIGFuZHJvaWQ6bGF5b3V0X3dpZHRoPSJAZGltZW4vdnNfMTAiCiAgICAgICAgICAgICAgICAg"
+"ICAgICAgIGFuZHJvaWQ6bGF5b3V0X2hlaWdodD0id3JhcF9jb250ZW50IiAvPgoKICAgICAgICAg"
+"ICAgICAgICAgICA8VGV4dFZpZXcKICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDppZD0i"
+"QCtpZC90dkFwaUxpbmUiCiAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X3dp"
+"ZHRoPSJAZGltZW4vdnNfMCIKICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRf"
+"aGVpZ2h0PSJ3cmFwX2NvbnRlbnQiCiAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5"
+"b3V0X3dlaWdodD0iMSIKICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDplbGxpcHNpemU9"
+"Im1pZGRsZSIKICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpncmF2aXR5PSJyaWdodCIK"
+"ICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpzaW5nbGVMaW5lPSJ0cnVlIgogICAgICAg"
+"ICAgICAgICAgICAgICAgICBhbmRyb2lkOnRleHRDb2xvcj0iQGFuZHJvaWQ6Y29sb3Ivd2hpdGUi"
+"CiAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6dGV4dFNpemU9IkBkaW1lbi90c18yNCIg"
+"Lz4KCiAgICAgICAgICAgICAgICAgICAgPFRleHRWaWV3CiAgICAgICAgICAgICAgICAgICAgICAg"
+"IGFuZHJvaWQ6bGF5b3V0X3dpZHRoPSJ3cmFwX2NvbnRlbnQiCiAgICAgICAgICAgICAgICAgICAg"
+"ICAgIGFuZHJvaWQ6bGF5b3V0X2hlaWdodD0id3JhcF9jb250ZW50IgogICAgICAgICAgICAgICAg"
+"ICAgICAgICBhbmRyb2lkOmxheW91dF9tYXJnaW5TdGFydD0iQGRpbWVuL3ZzXzEwIgogICAgICAg"
+"ICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF9tYXJnaW5MZWZ0PSJAZGltZW4vdnNfMTAi"
+"CiAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6dGV4dD0iPiIKICAgICAgICAgICAgICAg"
+"ICAgICAgICAgYW5kcm9pZDp0ZXh0Q29sb3I9IkBhbmRyb2lkOmNvbG9yL3doaXRlIgogICAgICAg"
+"ICAgICAgICAgICAgICAgICBhbmRyb2lkOnRleHRTaXplPSJAZGltZW4vdHNfMzAiIC8+CiAgICAg"
+"ICAgICAgICAgICAgICAgPC9MaW5lYXJMYXlvdXQ+CiAgICAgICAgICAgICAgICA8L0xpbmVhckxh"
+"eW91dD4KICAgICAgICAgICAgPC9MaW5lYXJMYXlvdXQ+CgogICAgICAgICAgICA8TGluZWFyTGF5"
+"b3V0CiAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF93aWR0aD0ibWF0Y2hfcGFyZW50Igog"
+"ICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfaGVpZ2h0PSJAZGltZW4vdnNfNjAiCiAgICAg"
+"ICAgICAgICAgICBhbmRyb2lkOmxheW91dF9tYXJnaW5Cb3R0b209IkBkaW1lbi92c18xMCIKICAg"
+"ICAgICAgICAgICAgIGFuZHJvaWQ6Zm9jdXNhYmxlPSJmYWxzZSIKICAgICAgICAgICAgICAgIGFu"
+"ZHJvaWQ6b3JpZW50YXRpb249Imhvcml6b250YWwiPgogICAgICAgICAgICAgICAgPExpbmVhckxh"
+"eW91dAogICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6aWQ9IkAraWQvbGxIb21lQXBpIgogICAg"
+"ICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X3dpZHRoPSJAZGltZW4vdnNfMCIKICAgICAg"
+"ICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF9oZWlnaHQ9Im1hdGNoX3BhcmVudCIKICAgICAg"
+"ICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF9tYXJnaW5FbmQ9IkBkaW1lbi92c181IgogICAg"
+"ICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X21hcmdpblJpZ2h0PSJAZGltZW4vdnNfNSIK"
+"ICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF93ZWlnaHQ9IjMuMDgiCiAgICAgICAg"
+"ICAgICAgICAgICAgYW5kcm9pZDpiYWNrZ3JvdW5kPSJAZHJhd2FibGUvc2hhcGVfc2V0dGluZ19t"
+"b2RlbF9mb2N1cyIKICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmZvY3VzYWJsZT0idHJ1ZSIK"
+"ICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmdyYXZpdHk9ImNlbnRlcl92ZXJ0aWNhbCIKICAg"
+"ICAgICAgICAgICAgICAgICBhbmRyb2lkOm9yaWVudGF0aW9uPSJob3Jpem9udGFsIgogICAgICAg"
+"ICAgICAgICAgICAgIGFuZHJvaWQ6cGFkZGluZ0xlZnQ9IkBkaW1lbi92c18yMCIKICAgICAgICAg"
+"ICAgICAgICAgICBhbmRyb2lkOnBhZGRpbmdSaWdodD0iQGRpbWVuL3ZzXzIwIj4KCiAgICAgICAg"
+"ICAgICAgICAgICAgPFRleHRWaWV3CiAgICAgICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lk"
+"OmxheW91dF93aWR0aD0id3JhcF9jb250ZW50IgogICAgICAgICAgICAgICAgICAgICAgICAgICAg"
+"YW5kcm9pZDpsYXlvdXRfaGVpZ2h0PSJ3cmFwX2NvbnRlbnQiCiAgICAgICAgICAgICAgICAgICAg"
+"ICAgICAgICBhbmRyb2lkOnRleHQ9Iummlumhteermea6kCIKICAgICAgICAgICAgICAgICAgICAg"
+"ICAgICAgIGFuZHJvaWQ6dGV4dENvbG9yPSJAYW5kcm9pZDpjb2xvci93aGl0ZSIKICAgICAgICAg"
+"ICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6dGV4dFNpemU9IkBkaW1lbi90c18yNCIgLz4KCiAg"
+"ICAgICAgICAgICAgICAgICAgPFNwYWNlCiAgICAgICAgICAgICAgICAgICAgICAgICAgICBhbmRy"
+"b2lkOmxheW91dF93aWR0aD0iMGRwIgogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9p"
+"ZDpsYXlvdXRfaGVpZ2h0PSJ3cmFwX2NvbnRlbnQiCiAgICAgICAgICAgICAgICAgICAgICAgICAg"
+"ICBhbmRyb2lkOmxheW91dF93ZWlnaHQ9IjEiIC8+CgogICAgICAgICAgICAgICAgICAgIDxUZXh0"
+"VmlldwogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDppZD0iQCtpZC90dkhvbWVB"
+"cGkiCiAgICAgICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF93aWR0aD0id3Jh"
+"cF9jb250ZW50IgogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfaGVp"
+"Z2h0PSJ3cmFwX2NvbnRlbnQiCiAgICAgICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmVs"
+"bGlwc2l6ZT0ibWlkZGxlIgogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpzaW5n"
+"bGVMaW5lPSJ0cnVlIgogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDp0ZXh0Q29s"
+"b3I9IkBhbmRyb2lkOmNvbG9yL3doaXRlIgogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5k"
+"cm9pZDp0ZXh0U2l6ZT0iQGRpbWVuL3RzXzI0IiAvPgoKICAgICAgICAgICAgICAgICAgICA8VGV4"
+"dFZpZXcKICAgICAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X3dpZHRoPSJ3"
+"cmFwX2NvbnRlbnQiCiAgICAgICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF9o"
+"ZWlnaHQ9IndyYXBfY29udGVudCIKICAgICAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6"
+"bGF5b3V0X21hcmdpblN0YXJ0PSJAZGltZW4vdnNfMTAiCiAgICAgICAgICAgICAgICAgICAgICAg"
+"ICAgICBhbmRyb2lkOmxheW91dF9tYXJnaW5MZWZ0PSJAZGltZW4vdnNfMTAiCiAgICAgICAgICAg"
+"ICAgICAgICAgICAgICAgICBhbmRyb2lkOnRleHQ9Ij4iCiAgICAgICAgICAgICAgICAgICAgICAg"
+"ICAgICBhbmRyb2lkOnRleHRDb2xvcj0iQGFuZHJvaWQ6Y29sb3Ivd2hpdGUiCiAgICAgICAgICAg"
+"ICAgICAgICAgICAgICAgICBhbmRyb2lkOnRleHRTaXplPSJAZGltZW4vdHNfMzAiIC8+CiAgICAg"
+"ICAgICAgICAgICA8L0xpbmVhckxheW91dD4KICAgICAgICAgICAgICAgIDxMaW5lYXJMYXlvdXQK"
+"ICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmlkPSJAK2lkL3R2SG9tZUxpdmUiCiAgICAgICAg"
+"ICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfd2lkdGg9IkBkaW1lbi92c18wIgogICAgICAgICAg"
+"ICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X2hlaWdodD0ibWF0Y2hfcGFyZW50IgogICAgICAgICAg"
+"ICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X21hcmdpblN0YXJ0PSJAZGltZW4vdnNfNSIKICAgICAg"
+"ICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF9tYXJnaW5MZWZ0PSJAZGltZW4vdnNfNSIKICAg"
+"ICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF93ZWlnaHQ9IjEiCiAgICAgICAgICAgICAg"
+"ICAgICAgYW5kcm9pZDpiYWNrZ3JvdW5kPSJAZHJhd2FibGUvc2hhcGVfc2V0dGluZ19tb2RlbF9m"
+"b2N1cyIKICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmZvY3VzYWJsZT0idHJ1ZSIKICAgICAg"
+"ICAgICAgICAgICAgICBhbmRyb2lkOmdyYXZpdHk9ImNlbnRlcl92ZXJ0aWNhbCIKICAgICAgICAg"
+"ICAgICAgICAgICBhbmRyb2lkOm9yaWVudGF0aW9uPSJob3Jpem9udGFsIgogICAgICAgICAgICAg"
+"ICAgICAgIGFuZHJvaWQ6cGFkZGluZ0xlZnQ9IkBkaW1lbi92c18yMCIKICAgICAgICAgICAgICAg"
+"ICAgICBhbmRyb2lkOnBhZGRpbmdSaWdodD0iQGRpbWVuL3ZzXzIwIj4KCiAgICAgICAgICAgICAg"
+"ICAgICAgPFRleHRWaWV3CiAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X3dp"
+"ZHRoPSJ3cmFwX2NvbnRlbnQiCiAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0"
+"X2hlaWdodD0id3JhcF9jb250ZW50IgogICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOnRl"
+"eHQ9IuS4i+asoei/m+WFpSIKICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDp0ZXh0Q29s"
+"b3I9IkBhbmRyb2lkOmNvbG9yL3doaXRlIgogICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lk"
+"OnRleHRTaXplPSJAZGltZW4vdHNfMjQiIC8+CgogICAgICAgICAgICAgICAgICAgIDxTcGFjZQog"
+"ICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF93aWR0aD0iMGRwIgogICAgICAg"
+"ICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF9oZWlnaHQ9IndyYXBfY29udGVudCIKICAg"
+"ICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfd2VpZ2h0PSIxIiAvPgoKICAgICAg"
+"ICAgICAgICAgICAgICA8VGV4dFZpZXcKICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpp"
+"ZD0iQCtpZC90dkhvbWVUZXh0IgogICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91"
+"dF93aWR0aD0id3JhcF9jb250ZW50IgogICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxh"
+"eW91dF9oZWlnaHQ9IndyYXBfY29udGVudCIKICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9p"
+"ZDp0ZXh0Q29sb3I9IkBhbmRyb2lkOmNvbG9yL3doaXRlIgogICAgICAgICAgICAgICAgICAgICAg"
+"ICBhbmRyb2lkOnRleHQ9IueCueaSrSIKICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDp0"
+"ZXh0U2l6ZT0iQGRpbWVuL3RzXzI0IiAvPgoKICAgICAgICAgICAgICAgICAgICA8VGV4dFZpZXcK"
+"ICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfd2lkdGg9IndyYXBfY29udGVu"
+"dCIKICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfaGVpZ2h0PSJ3cmFwX2Nv"
+"bnRlbnQiCiAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X21hcmdpblN0YXJ0"
+"PSJAZGltZW4vdnNfMTAiCiAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X21h"
+"cmdpbkxlZnQ9IkBkaW1lbi92c18xMCIKICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDp0"
+"ZXh0PSI+IgogICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOnRleHRDb2xvcj0iQGFuZHJv"
+"aWQ6Y29sb3Ivd2hpdGUiCiAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6dGV4dFNpemU9"
+"IkBkaW1lbi90c18zMCIgLz4KICAgICAgICAgICAgICAgIDwvTGluZWFyTGF5b3V0PgogICAgICAg"
+"ICAgICA8L0xpbmVhckxheW91dD4KCiAgICAgICAgICAgIDxMaW5lYXJMYXlvdXQKICAgICAgICAg"
+"ICAgICAgICAgICBhbmRyb2lkOmxheW91dF93aWR0aD0ibWF0Y2hfcGFyZW50IgogICAgICAgICAg"
+"ICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X2hlaWdodD0iQGRpbWVuL3ZzXzYwIgogICAgICAgICAg"
+"ICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X21hcmdpbkJvdHRvbT0iQGRpbWVuL3ZzXzEwIgogICAg"
+"ICAgICAgICAgICAgICAgIGFuZHJvaWQ6Zm9jdXNhYmxlPSJmYWxzZSIKICAgICAgICAgICAgICAg"
+"ICAgICBhbmRyb2lkOm9yaWVudGF0aW9uPSJob3Jpem9udGFsIj4KCiAgICAgICAgICAgICAgICA8"
+"TGluZWFyTGF5b3V0CiAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfd2lkdGg9IkBk"
+"aW1lbi92c18wIgogICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X2hlaWdodD0ibWF0"
+"Y2hfcGFyZW50IgogICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X21hcmdpbkVuZD0i"
+"QGRpbWVuL3ZzXzUiCiAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfbWFyZ2luUmln"
+"aHQ9IkBkaW1lbi92c181IgogICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X3dlaWdo"
+"dD0iMSIKICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmZvY3VzYWJsZT0iZmFsc2UiCiAgICAg"
+"ICAgICAgICAgICAgICAgYW5kcm9pZDpvcmllbnRhdGlvbj0iaG9yaXpvbnRhbCI+CgogICAgICAg"
+"ICAgICAgICAgICAgIDxMaW5lYXJMYXlvdXQKICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9p"
+"ZDppZD0iQCtpZC9sbEhvbWVSZWMiCiAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5"
+"b3V0X3dpZHRoPSJAZGltZW4vdnNfMCIKICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDps"
+"YXlvdXRfaGVpZ2h0PSJtYXRjaF9wYXJlbnQiCiAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJv"
+"aWQ6bGF5b3V0X21hcmdpbkVuZD0iQGRpbWVuL3ZzXzUiCiAgICAgICAgICAgICAgICAgICAgICAg"
+"IGFuZHJvaWQ6bGF5b3V0X21hcmdpblJpZ2h0PSJAZGltZW4vdnNfNSIKICAgICAgICAgICAgICAg"
+"ICAgICAgICAgYW5kcm9pZDpsYXlvdXRfd2VpZ2h0PSIxIgogICAgICAgICAgICAgICAgICAgICAg"
+"ICBhbmRyb2lkOmJhY2tncm91bmQ9IkBkcmF3YWJsZS9zaGFwZV9zZXR0aW5nX21vZGVsX2ZvY3Vz"
+"IgogICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmZvY3VzYWJsZT0idHJ1ZSIKICAgICAg"
+"ICAgICAgICAgICAgICAgICAgYW5kcm9pZDpncmF2aXR5PSJjZW50ZXJfdmVydGljYWwiCiAgICAg"
+"ICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6b3JpZW50YXRpb249Imhvcml6b250YWwiCiAgICAg"
+"ICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6cGFkZGluZ0xlZnQ9IkBkaW1lbi92c18yMCIKICAg"
+"ICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpwYWRkaW5nUmlnaHQ9IkBkaW1lbi92c18yMCI+"
+"CgogICAgICAgICAgICAgICAgICAgICAgICA8VGV4dFZpZXcKICAgICAgICAgICAgICAgICAgICAg"
+"ICAgICAgIGFuZHJvaWQ6bGF5b3V0X3dpZHRoPSJ3cmFwX2NvbnRlbnQiCiAgICAgICAgICAgICAg"
+"ICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF9oZWlnaHQ9IndyYXBfY29udGVudCIKICAgICAg"
+"ICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6dGV4dD0i6aaW6aG15o6o6I2QIgogICAgICAg"
+"ICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDp0ZXh0Q29sb3I9IkBhbmRyb2lkOmNvbG9yL3do"
+"aXRlIgogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDp0ZXh0U2l6ZT0iQGRpbWVu"
+"L3RzXzI0IiAvPgoKICAgICAgICAgICAgICAgICAgICAgICAgPFNwYWNlCiAgICAgICAgICAgICAg"
+"ICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF93aWR0aD0iMGRwIgogICAgICAgICAgICAgICAg"
+"ICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfaGVpZ2h0PSJ3cmFwX2NvbnRlbnQiCiAgICAgICAg"
+"ICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF93ZWlnaHQ9IjEiIC8+CgogICAgICAg"
+"ICAgICAgICAgICAgICAgICA8VGV4dFZpZXcKICAgICAgICAgICAgICAgICAgICAgICAgICAgIGFu"
+"ZHJvaWQ6aWQ9IkAraWQvdHZIb21lUmVjIgogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5k"
+"cm9pZDpsYXlvdXRfd2lkdGg9IndyYXBfY29udGVudCIKICAgICAgICAgICAgICAgICAgICAgICAg"
+"ICAgIGFuZHJvaWQ6bGF5b3V0X2hlaWdodD0id3JhcF9jb250ZW50IgogICAgICAgICAgICAgICAg"
+"ICAgICAgICAgICAgYW5kcm9pZDp0ZXh0Q29sb3I9IkBhbmRyb2lkOmNvbG9yL3doaXRlIgogICAg"
+"ICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDp0ZXh0U2l6ZT0iQGRpbWVuL3RzXzI0IiAv"
+"PgoKICAgICAgICAgICAgICAgICAgICAgICAgPFRleHRWaWV3CiAgICAgICAgICAgICAgICAgICAg"
+"ICAgICAgICBhbmRyb2lkOmxheW91dF93aWR0aD0id3JhcF9jb250ZW50IgogICAgICAgICAgICAg"
+"ICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfaGVpZ2h0PSJ3cmFwX2NvbnRlbnQiCiAgICAg"
+"ICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF9tYXJnaW5TdGFydD0iQGRpbWVu"
+"L3ZzXzEwIgogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfbWFyZ2lu"
+"TGVmdD0iQGRpbWVuL3ZzXzEwIgogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDp0"
+"ZXh0PSI+IgogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDp0ZXh0Q29sb3I9IkBh"
+"bmRyb2lkOmNvbG9yL3doaXRlIgogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDp0"
+"ZXh0U2l6ZT0iQGRpbWVuL3RzXzMwIiAvPgogICAgICAgICAgICAgICAgICAgIDwvTGluZWFyTGF5"
+"b3V0PgoKICAgICAgICAgICAgICAgICAgICA8TGluZWFyTGF5b3V0CiAgICAgICAgICAgICAgICAg"
+"ICAgICAgIGFuZHJvaWQ6aWQ9IkAraWQvbGxIb21lUmVjU3R5bGUiCiAgICAgICAgICAgICAgICAg"
+"ICAgICAgIGFuZHJvaWQ6bGF5b3V0X3dpZHRoPSJAZGltZW4vdnNfMCIKICAgICAgICAgICAgICAg"
+"ICAgICAgICAgYW5kcm9pZDpsYXlvdXRfaGVpZ2h0PSJtYXRjaF9wYXJlbnQiCiAgICAgICAgICAg"
+"ICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X21hcmdpblN0YXJ0PSJAZGltZW4vdnNfNSIKICAg"
+"ICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfbWFyZ2luTGVmdD0iQGRpbWVuL3Zz"
+"XzUiCiAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X3dlaWdodD0iMSIKICAg"
+"ICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpiYWNrZ3JvdW5kPSJAZHJhd2FibGUvc2hhcGVf"
+"c2V0dGluZ19tb2RlbF9mb2N1cyIKICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpmb2N1"
+"c2FibGU9InRydWUiCiAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6Z3Jhdml0eT0iY2Vu"
+"dGVyX3ZlcnRpY2FsIgogICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOm9yaWVudGF0aW9u"
+"PSJob3Jpem9udGFsIgogICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOnBhZGRpbmdMZWZ0"
+"PSJAZGltZW4vdnNfMjAiCiAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6cGFkZGluZ1Jp"
+"Z2h0PSJAZGltZW4vdnNfMjAiPgoKICAgICAgICAgICAgICAgICAgICAgICAgPFRleHRWaWV3CiAg"
+"ICAgICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF93aWR0aD0id3JhcF9jb250"
+"ZW50IgogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfaGVpZ2h0PSJ3"
+"cmFwX2NvbnRlbnQiCiAgICAgICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOnRleHQ9Iumm"
+"lumhteWkmuihjCIKICAgICAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6dGV4dENvbG9y"
+"PSJAYW5kcm9pZDpjb2xvci93aGl0ZSIKICAgICAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJv"
+"aWQ6dGV4dFNpemU9IkBkaW1lbi90c18yNCIgLz4KCiAgICAgICAgICAgICAgICAgICAgICAgIDxT"
+"cGFjZQogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfd2lkdGg9IjBk"
+"cCIKICAgICAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X2hlaWdodD0id3Jh"
+"cF9jb250ZW50IgogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfd2Vp"
+"Z2h0PSIxIiAvPgoKICAgICAgICAgICAgICAgICAgICAgICAgPFRleHRWaWV3CiAgICAgICAgICAg"
+"ICAgICAgICAgICAgICAgICBhbmRyb2lkOmlkPSJAK2lkL3Nob3dSZWNTdHlsZVRleHQiCiAgICAg"
+"ICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF93aWR0aD0id3JhcF9jb250ZW50"
+"IgogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfaGVpZ2h0PSJ3cmFw"
+"X2NvbnRlbnQiCiAgICAgICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOnRleHRDb2xvcj0i"
+"QGFuZHJvaWQ6Y29sb3Ivd2hpdGUiCiAgICAgICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lk"
+"OnRleHRTaXplPSJAZGltZW4vdHNfMjQiIC8+CgogICAgICAgICAgICAgICAgICAgICAgICA8VGV4"
+"dFZpZXcKICAgICAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X3dpZHRoPSJ3"
+"cmFwX2NvbnRlbnQiCiAgICAgICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF9o"
+"ZWlnaHQ9IndyYXBfY29udGVudCIKICAgICAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6"
+"bGF5b3V0X21hcmdpblN0YXJ0PSJAZGltZW4vdnNfMTAiCiAgICAgICAgICAgICAgICAgICAgICAg"
+"ICAgICBhbmRyb2lkOmxheW91dF9tYXJnaW5MZWZ0PSJAZGltZW4vdnNfMTAiCiAgICAgICAgICAg"
+"ICAgICAgICAgICAgICAgICBhbmRyb2lkOnRleHQ9Ij4iCiAgICAgICAgICAgICAgICAgICAgICAg"
+"ICAgICBhbmRyb2lkOnRleHRDb2xvcj0iQGFuZHJvaWQ6Y29sb3Ivd2hpdGUiCiAgICAgICAgICAg"
+"ICAgICAgICAgICAgICAgICBhbmRyb2lkOnRleHRTaXplPSJAZGltZW4vdHNfMzAiIC8+CiAgICAg"
+"ICAgICAgICAgICAgICAgPC9MaW5lYXJMYXlvdXQ+CiAgICAgICAgICAgICAgICA8L0xpbmVhckxh"
+"eW91dD4KCgogICAgICAgICAgICAgICAgPExpbmVhckxheW91dAogICAgICAgICAgICAgICAgICAg"
+"IGFuZHJvaWQ6bGF5b3V0X3dpZHRoPSJAZGltZW4vdnNfMCIKICAgICAgICAgICAgICAgICAgICBh"
+"bmRyb2lkOmxheW91dF9oZWlnaHQ9Im1hdGNoX3BhcmVudCIKICAgICAgICAgICAgICAgICAgICBh"
+"bmRyb2lkOmxheW91dF9tYXJnaW5TdGFydD0iQGRpbWVuL3ZzXzUiCiAgICAgICAgICAgICAgICAg"
+"ICAgYW5kcm9pZDpsYXlvdXRfbWFyZ2luTGVmdD0iQGRpbWVuL3ZzXzUiCiAgICAgICAgICAgICAg"
+"ICAgICAgYW5kcm9pZDpsYXlvdXRfd2VpZ2h0PSIxIgogICAgICAgICAgICAgICAgICAgIGFuZHJv"
+"aWQ6Zm9jdXNhYmxlPSJmYWxzZSIKICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOm9yaWVudGF0"
+"aW9uPSJob3Jpem9udGFsIj4KCiAgICAgICAgICAgICAgICAgICAgPExpbmVhckxheW91dAogICAg"
+"ICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmlkPSJAK2lkL2xsU2VhcmNoVmlldyIKICAgICAg"
+"ICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfd2lkdGg9IkBkaW1lbi92c18wIgogICAg"
+"ICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF9oZWlnaHQ9Im1hdGNoX3BhcmVudCIK"
+"ICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfbWFyZ2luRW5kPSJAZGltZW4v"
+"dnNfNSIKICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfbWFyZ2luUmlnaHQ9"
+"IkBkaW1lbi92c181IgogICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF93ZWln"
+"aHQ9IjEiCiAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6YmFja2dyb3VuZD0iQGRyYXdh"
+"YmxlL3NoYXBlX3NldHRpbmdfbW9kZWxfZm9jdXMiCiAgICAgICAgICAgICAgICAgICAgICAgIGFu"
+"ZHJvaWQ6Zm9jdXNhYmxlPSJ0cnVlIgogICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmdy"
+"YXZpdHk9ImNlbnRlcl92ZXJ0aWNhbCIKICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpv"
+"cmllbnRhdGlvbj0iaG9yaXpvbnRhbCIKICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpw"
+"YWRkaW5nTGVmdD0iQGRpbWVuL3ZzXzIwIgogICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lk"
+"OnBhZGRpbmdSaWdodD0iQGRpbWVuL3ZzXzIwIj4KCiAgICAgICAgICAgICAgICAgICAgICAgIDxU"
+"ZXh0VmlldwogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfd2lkdGg9"
+"IndyYXBfY29udGVudCIKICAgICAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0"
+"X2hlaWdodD0id3JhcF9jb250ZW50IgogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9p"
+"ZDp0ZXh0PSLmkJzntKLlsZXnpLoiCiAgICAgICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lk"
+"OnRleHRDb2xvcj0iQGFuZHJvaWQ6Y29sb3Ivd2hpdGUiCiAgICAgICAgICAgICAgICAgICAgICAg"
+"ICAgICBhbmRyb2lkOnRleHRTaXplPSJAZGltZW4vdHNfMjQiIC8+CgogICAgICAgICAgICAgICAg"
+"ICAgICAgICA8U3BhY2UKICAgICAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0"
+"X3dpZHRoPSIwZHAiCiAgICAgICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF9o"
+"ZWlnaHQ9IndyYXBfY29udGVudCIKICAgICAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6"
+"bGF5b3V0X3dlaWdodD0iMSIgLz4KCiAgICAgICAgICAgICAgICAgICAgICAgIDxUZXh0Vmlldwog"
+"ICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDppZD0iQCtpZC90dlNlYXJjaFZpZXci"
+"CiAgICAgICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF93aWR0aD0id3JhcF9j"
+"b250ZW50IgogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfaGVpZ2h0"
+"PSJ3cmFwX2NvbnRlbnQiCiAgICAgICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOnRleHRD"
+"b2xvcj0iQGFuZHJvaWQ6Y29sb3Ivd2hpdGUiCiAgICAgICAgICAgICAgICAgICAgICAgICAgICBh"
+"bmRyb2lkOnRleHRTaXplPSJAZGltZW4vdHNfMjQiIC8+CgogICAgICAgICAgICAgICAgICAgICAg"
+"ICA8VGV4dFZpZXcKICAgICAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X3dp"
+"ZHRoPSJ3cmFwX2NvbnRlbnQiCiAgICAgICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxh"
+"eW91dF9oZWlnaHQ9IndyYXBfY29udGVudCIKICAgICAgICAgICAgICAgICAgICAgICAgICAgIGFu"
+"ZHJvaWQ6bGF5b3V0X21hcmdpblN0YXJ0PSJAZGltZW4vdnNfMTAiCiAgICAgICAgICAgICAgICAg"
+"ICAgICAgICAgICBhbmRyb2lkOmxheW91dF9tYXJnaW5MZWZ0PSJAZGltZW4vdnNfMTAiCiAgICAg"
+"ICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOnRleHQ9Ij4iCiAgICAgICAgICAgICAgICAg"
+"ICAgICAgICAgICBhbmRyb2lkOnRleHRDb2xvcj0iQGFuZHJvaWQ6Y29sb3Ivd2hpdGUiCiAgICAg"
+"ICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOnRleHRTaXplPSJAZGltZW4vdHNfMzAiIC8+"
+"CiAgICAgICAgICAgICAgICAgICAgPC9MaW5lYXJMYXlvdXQ+CgogICAgICAgICAgICAgICAgICAg"
+"IDxMaW5lYXJMYXlvdXQKICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDppZD0iQCtpZC9z"
+"aG93RmFzdFNlYXJjaCIKICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfd2lk"
+"dGg9IkBkaW1lbi92c18wIgogICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF9o"
+"ZWlnaHQ9Im1hdGNoX3BhcmVudCIKICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlv"
+"dXRfbWFyZ2luU3RhcnQ9IkBkaW1lbi92c181IgogICAgICAgICAgICAgICAgICAgICAgICBhbmRy"
+"b2lkOmxheW91dF9tYXJnaW5MZWZ0PSJAZGltZW4vdnNfNSIKICAgICAgICAgICAgICAgICAgICAg"
+"ICAgYW5kcm9pZDpsYXlvdXRfd2VpZ2h0PSIxIgogICAgICAgICAgICAgICAgICAgICAgICBhbmRy"
+"b2lkOmJhY2tncm91bmQ9IkBkcmF3YWJsZS9zaGFwZV9zZXR0aW5nX21vZGVsX2ZvY3VzIgogICAg"
+"ICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmZvY3VzYWJsZT0idHJ1ZSIKICAgICAgICAgICAg"
+"ICAgICAgICAgICAgYW5kcm9pZDpncmF2aXR5PSJjZW50ZXJfdmVydGljYWwiCiAgICAgICAgICAg"
+"ICAgICAgICAgICAgIGFuZHJvaWQ6b3JpZW50YXRpb249Imhvcml6b250YWwiCiAgICAgICAgICAg"
+"ICAgICAgICAgICAgIGFuZHJvaWQ6cGFkZGluZ0xlZnQ9IkBkaW1lbi92c18yMCIKICAgICAgICAg"
+"ICAgICAgICAgICAgICAgYW5kcm9pZDpwYWRkaW5nUmlnaHQ9IkBkaW1lbi92c18yMCI+CgogICAg"
+"ICAgICAgICAgICAgICAgICAgICA8VGV4dFZpZXcKICAgICAgICAgICAgICAgICAgICAgICAgICAg"
+"IGFuZHJvaWQ6bGF5b3V0X3dpZHRoPSJ3cmFwX2NvbnRlbnQiCiAgICAgICAgICAgICAgICAgICAg"
+"ICAgICAgICBhbmRyb2lkOmxheW91dF9oZWlnaHQ9IndyYXBfY29udGVudCIKICAgICAgICAgICAg"
+"ICAgICAgICAgICAgICAgIGFuZHJvaWQ6dGV4dD0i6IGa5ZCI5pCc57SiIgogICAgICAgICAgICAg"
+"ICAgICAgICAgICAgICAgYW5kcm9pZDp0ZXh0Q29sb3I9IkBhbmRyb2lkOmNvbG9yL3doaXRlIgog"
+"ICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDp0ZXh0U2l6ZT0iQGRpbWVuL3RzXzI0"
+"IiAvPgoKICAgICAgICAgICAgICAgICAgICAgICAgPFNwYWNlCiAgICAgICAgICAgICAgICAgICAg"
+"ICAgICAgICBhbmRyb2lkOmxheW91dF93aWR0aD0iMGRwIgogICAgICAgICAgICAgICAgICAgICAg"
+"ICAgICAgYW5kcm9pZDpsYXlvdXRfaGVpZ2h0PSJ3cmFwX2NvbnRlbnQiCiAgICAgICAgICAgICAg"
+"ICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF93ZWlnaHQ9IjEiIC8+CgogICAgICAgICAgICAg"
+"ICAgICAgICAgICA8VGV4dFZpZXcKICAgICAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6"
+"aWQ9IkAraWQvc2hvd0Zhc3RTZWFyY2hUZXh0IgogICAgICAgICAgICAgICAgICAgICAgICAgICAg"
+"YW5kcm9pZDpsYXlvdXRfd2lkdGg9IndyYXBfY29udGVudCIKICAgICAgICAgICAgICAgICAgICAg"
+"ICAgICAgIGFuZHJvaWQ6bGF5b3V0X2hlaWdodD0id3JhcF9jb250ZW50IgogICAgICAgICAgICAg"
+"ICAgICAgICAgICAgICAgYW5kcm9pZDp0ZXh0Q29sb3I9IkBhbmRyb2lkOmNvbG9yL3doaXRlIgog"
+"ICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDp0ZXh0U2l6ZT0iQGRpbWVuL3RzXzI0"
+"IiAvPgoKICAgICAgICAgICAgICAgICAgICAgICAgPFRleHRWaWV3CiAgICAgICAgICAgICAgICAg"
+"ICAgICAgICAgICBhbmRyb2lkOmxheW91dF93aWR0aD0id3JhcF9jb250ZW50IgogICAgICAgICAg"
+"ICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfaGVpZ2h0PSJ3cmFwX2NvbnRlbnQiCiAg"
+"ICAgICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF9tYXJnaW5TdGFydD0iQGRp"
+"bWVuL3ZzXzEwIgogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfbWFy"
+"Z2luTGVmdD0iQGRpbWVuL3ZzXzEwIgogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9p"
+"ZDp0ZXh0PSI+IgogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDp0ZXh0Q29sb3I9"
+"IkBhbmRyb2lkOmNvbG9yL3doaXRlIgogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9p"
+"ZDp0ZXh0U2l6ZT0iQGRpbWVuL3RzXzMwIiAvPgogICAgICAgICAgICAgICAgICAgIDwvTGluZWFy"
+"TGF5b3V0PgogICAgICAgICAgICAgICAgPC9MaW5lYXJMYXlvdXQ+CiAgICAgICAgICAgIDwvTGlu"
+"ZWFyTGF5b3V0PgoKICAgICAgICAgICAgPExpbmVhckxheW91dAogICAgICAgICAgICAgICAgICAg"
+"IGFuZHJvaWQ6bGF5b3V0X3dpZHRoPSJtYXRjaF9wYXJlbnQiCiAgICAgICAgICAgICAgICAgICAg"
+"YW5kcm9pZDpsYXlvdXRfaGVpZ2h0PSJAZGltZW4vdnNfNjAiCiAgICAgICAgICAgICAgICAgICAg"
+"YW5kcm9pZDpsYXlvdXRfbWFyZ2luQm90dG9tPSJAZGltZW4vdnNfMTAiCiAgICAgICAgICAgICAg"
+"ICAgICAgYW5kcm9pZDpmb2N1c2FibGU9ImZhbHNlIgogICAgICAgICAgICAgICAgICAgIGFuZHJv"
+"aWQ6b3JpZW50YXRpb249Imhvcml6b250YWwiPgoKICAgICAgICAgICAgICAgIDxMaW5lYXJMYXlv"
+"dXQKICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDppZD0iQCtpZC9sbFBsYXkiCiAgICAg"
+"ICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X3dpZHRoPSJAZGltZW4vdnNfMCIKICAg"
+"ICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfaGVpZ2h0PSJtYXRjaF9wYXJlbnQi"
+"CiAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X21hcmdpbkVuZD0iQGRpbWVu"
+"L3ZzXzUiCiAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X21hcmdpblJpZ2h0"
+"PSJAZGltZW4vdnNfNSIKICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfd2Vp"
+"Z2h0PSIxIgogICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmJhY2tncm91bmQ9IkBkcmF3"
+"YWJsZS9zaGFwZV9zZXR0aW5nX21vZGVsX2ZvY3VzIgogICAgICAgICAgICAgICAgICAgICAgICBh"
+"bmRyb2lkOmZvY3VzYWJsZT0idHJ1ZSIKICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpn"
+"cmF2aXR5PSJjZW50ZXJfdmVydGljYWwiCiAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6"
+"b3JpZW50YXRpb249Imhvcml6b250YWwiCiAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6"
+"cGFkZGluZ0xlZnQ9IkBkaW1lbi92c18yMCIKICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9p"
+"ZDpwYWRkaW5nUmlnaHQ9IkBkaW1lbi92c18yMCI+CgogICAgICAgICAgICAgICAgICAgIDxUZXh0"
+"VmlldwogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfd2lkdGg9Indy"
+"YXBfY29udGVudCIKICAgICAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X2hl"
+"aWdodD0id3JhcF9jb250ZW50IgogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDp0"
+"ZXh0PSLmkq3mlL7lmagiCiAgICAgICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOnRleHRD"
+"b2xvcj0iQGFuZHJvaWQ6Y29sb3Ivd2hpdGUiCiAgICAgICAgICAgICAgICAgICAgICAgICAgICBh"
+"bmRyb2lkOnRleHRTaXplPSJAZGltZW4vdHNfMjQiIC8+CgogICAgICAgICAgICAgICAgICAgIDxT"
+"cGFjZQogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfd2lkdGg9IjBk"
+"cCIKICAgICAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X2hlaWdodD0id3Jh"
+"cF9jb250ZW50IgogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfd2Vp"
+"Z2h0PSIxIiAvPgoKICAgICAgICAgICAgICAgICAgICA8VGV4dFZpZXcKICAgICAgICAgICAgICAg"
+"ICAgICAgICAgICAgIGFuZHJvaWQ6aWQ9IkAraWQvdHZQbGF5IgogICAgICAgICAgICAgICAgICAg"
+"ICAgICAgICAgYW5kcm9pZDpsYXlvdXRfd2lkdGg9IndyYXBfY29udGVudCIKICAgICAgICAgICAg"
+"ICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X2hlaWdodD0id3JhcF9jb250ZW50IgogICAg"
+"ICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDp0ZXh0Q29sb3I9IkBhbmRyb2lkOmNvbG9y"
+"L3doaXRlIgogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDp0ZXh0U2l6ZT0iQGRp"
+"bWVuL3RzXzI0IiAvPgoKICAgICAgICAgICAgICAgICAgICA8VGV4dFZpZXcKICAgICAgICAgICAg"
+"ICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X3dpZHRoPSJ3cmFwX2NvbnRlbnQiCiAgICAg"
+"ICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF9oZWlnaHQ9IndyYXBfY29udGVu"
+"dCIKICAgICAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X21hcmdpblN0YXJ0"
+"PSJAZGltZW4vdnNfMTAiCiAgICAgICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91"
+"dF9tYXJnaW5MZWZ0PSJAZGltZW4vdnNfMTAiCiAgICAgICAgICAgICAgICAgICAgICAgICAgICBh"
+"bmRyb2lkOnRleHQ9Ij4iCiAgICAgICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOnRleHRD"
+"b2xvcj0iQGFuZHJvaWQ6Y29sb3Ivd2hpdGUiCiAgICAgICAgICAgICAgICAgICAgICAgICAgICBh"
+"bmRyb2lkOnRleHRTaXplPSJAZGltZW4vdHNfMzAiIC8+CiAgICAgICAgICAgICAgICA8L0xpbmVh"
+"ckxheW91dD4KCiAgICAgICAgICAgICAgICA8TGluZWFyTGF5b3V0CiAgICAgICAgICAgICAgICAg"
+"ICAgYW5kcm9pZDpsYXlvdXRfd2lkdGg9IkBkaW1lbi92c18wIgogICAgICAgICAgICAgICAgICAg"
+"IGFuZHJvaWQ6bGF5b3V0X2hlaWdodD0ibWF0Y2hfcGFyZW50IgogICAgICAgICAgICAgICAgICAg"
+"IGFuZHJvaWQ6bGF5b3V0X21hcmdpblN0YXJ0PSJAZGltZW4vdnNfNSIKICAgICAgICAgICAgICAg"
+"ICAgICBhbmRyb2lkOmxheW91dF9tYXJnaW5MZWZ0PSJAZGltZW4vdnNfNSIKICAgICAgICAgICAg"
+"ICAgICAgICBhbmRyb2lkOmxheW91dF93ZWlnaHQ9IjEiCiAgICAgICAgICAgICAgICAgICAgYW5k"
+"cm9pZDpmb2N1c2FibGU9ImZhbHNlIgogICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6b3JpZW50"
+"YXRpb249Imhvcml6b250YWwiPgoKICAgICAgICAgICAgICAgICAgICA8TGluZWFyTGF5b3V0CiAg"
+"ICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6aWQ9IkAraWQvbGxNZWRpYUNvZGVjIgogICAg"
+"ICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF93aWR0aD0iQGRpbWVuL3ZzXzAiCiAg"
+"ICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X2hlaWdodD0ibWF0Y2hfcGFyZW50"
+"IgogICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF9tYXJnaW5FbmQ9IkBkaW1l"
+"bi92c181IgogICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF9tYXJnaW5SaWdo"
+"dD0iQGRpbWVuL3ZzXzUiCiAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X3dl"
+"aWdodD0iMSIKICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpiYWNrZ3JvdW5kPSJAZHJh"
+"d2FibGUvc2hhcGVfc2V0dGluZ19tb2RlbF9mb2N1cyIKICAgICAgICAgICAgICAgICAgICAgICAg"
+"YW5kcm9pZDpmb2N1c2FibGU9InRydWUiCiAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6"
+"Z3Jhdml0eT0iY2VudGVyX3ZlcnRpY2FsIgogICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lk"
+"Om9yaWVudGF0aW9uPSJob3Jpem9udGFsIgogICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lk"
+"OnBhZGRpbmdMZWZ0PSJAZGltZW4vdnNfMjAiCiAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJv"
+"aWQ6cGFkZGluZ1JpZ2h0PSJAZGltZW4vdnNfMjAiPgoKICAgICAgICAgICAgICAgICAgICAgICAg"
+"PFRleHRWaWV3CiAgICAgICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF93aWR0"
+"aD0id3JhcF9jb250ZW50IgogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlv"
+"dXRfaGVpZ2h0PSJ3cmFwX2NvbnRlbnQiCiAgICAgICAgICAgICAgICAgICAgICAgICAgICBhbmRy"
+"b2lkOnRleHQ9IklKS+ino+eggeaWueW8jyIKICAgICAgICAgICAgICAgICAgICAgICAgICAgIGFu"
+"ZHJvaWQ6dGV4dENvbG9yPSJAYW5kcm9pZDpjb2xvci93aGl0ZSIKICAgICAgICAgICAgICAgICAg"
+"ICAgICAgICAgIGFuZHJvaWQ6dGV4dFNpemU9IkBkaW1lbi90c18yNCIgLz4KCiAgICAgICAgICAg"
+"ICAgICAgICAgICAgIDxTcGFjZQogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDps"
+"YXlvdXRfd2lkdGg9IjBkcCIKICAgICAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5"
+"b3V0X2hlaWdodD0id3JhcF9jb250ZW50IgogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5k"
+"cm9pZDpsYXlvdXRfd2VpZ2h0PSIxIiAvPgoKICAgICAgICAgICAgICAgICAgICAgICAgPFRleHRW"
+"aWV3CiAgICAgICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmlkPSJAK2lkL3R2TWVkaWFD"
+"b2RlYyIKICAgICAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X3dpZHRoPSJ3"
+"cmFwX2NvbnRlbnQiCiAgICAgICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF9o"
+"ZWlnaHQ9IndyYXBfY29udGVudCIKICAgICAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6"
+"dGV4dENvbG9yPSJAYW5kcm9pZDpjb2xvci93aGl0ZSIKICAgICAgICAgICAgICAgICAgICAgICAg"
+"ICAgIGFuZHJvaWQ6dGV4dFNpemU9IkBkaW1lbi90c18yNCIgLz4KCiAgICAgICAgICAgICAgICAg"
+"ICAgICAgIDxUZXh0VmlldwogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlv"
+"dXRfd2lkdGg9IndyYXBfY29udGVudCIKICAgICAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJv"
+"aWQ6bGF5b3V0X2hlaWdodD0id3JhcF9jb250ZW50IgogICAgICAgICAgICAgICAgICAgICAgICAg"
+"ICAgYW5kcm9pZDpsYXlvdXRfbWFyZ2luU3RhcnQ9IkBkaW1lbi92c18xMCIKICAgICAgICAgICAg"
+"ICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X21hcmdpbkxlZnQ9IkBkaW1lbi92c18xMCIK"
+"ICAgICAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6dGV4dD0iPiIKICAgICAgICAgICAg"
+"ICAgICAgICAgICAgICAgIGFuZHJvaWQ6dGV4dENvbG9yPSJAYW5kcm9pZDpjb2xvci93aGl0ZSIK"
+"ICAgICAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6dGV4dFNpemU9IkBkaW1lbi90c18z"
+"MCIgLz4KICAgICAgICAgICAgICAgICAgICA8L0xpbmVhckxheW91dD4KCiAgICAgICAgICAgICAg"
+"ICAgICAgPExpbmVhckxheW91dAogICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmlkPSJA"
+"K2lkL20zdThBZCIKICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfd2lkdGg9"
+"IkBkaW1lbi92c18wIgogICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF9oZWln"
+"aHQ9Im1hdGNoX3BhcmVudCIKICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRf"
+"bWFyZ2luU3RhcnQ9IkBkaW1lbi92c181IgogICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lk"
+"OmxheW91dF9tYXJnaW5MZWZ0PSJAZGltZW4vdnNfNSIKICAgICAgICAgICAgICAgICAgICAgICAg"
+"YW5kcm9pZDpsYXlvdXRfd2VpZ2h0PSIxIgogICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lk"
+"OmJhY2tncm91bmQ9IkBkcmF3YWJsZS9zaGFwZV9zZXR0aW5nX21vZGVsX2ZvY3VzIgogICAgICAg"
+"ICAgICAgICAgICAgICAgICBhbmRyb2lkOmZvY3VzYWJsZT0idHJ1ZSIKICAgICAgICAgICAgICAg"
+"ICAgICAgICAgYW5kcm9pZDpncmF2aXR5PSJjZW50ZXJfdmVydGljYWwiCiAgICAgICAgICAgICAg"
+"ICAgICAgICAgIGFuZHJvaWQ6b3JpZW50YXRpb249Imhvcml6b250YWwiCiAgICAgICAgICAgICAg"
+"ICAgICAgICAgIGFuZHJvaWQ6cGFkZGluZ0xlZnQ9IkBkaW1lbi92c18yMCIKICAgICAgICAgICAg"
+"ICAgICAgICAgICAgYW5kcm9pZDpwYWRkaW5nUmlnaHQ9IkBkaW1lbi92c18yMCI+CgogICAgICAg"
+"ICAgICAgICAgICAgICAgICA8VGV4dFZpZXcKICAgICAgICAgICAgICAgICAgICAgICAgICAgIGFu"
+"ZHJvaWQ6bGF5b3V0X3dpZHRoPSJ3cmFwX2NvbnRlbnQiCiAgICAgICAgICAgICAgICAgICAgICAg"
+"ICAgICBhbmRyb2lkOmxheW91dF9oZWlnaHQ9IndyYXBfY29udGVudCIKICAgICAgICAgICAgICAg"
+"ICAgICAgICAgICAgIGFuZHJvaWQ6dGV4dD0i5Y675bm/5ZGKIgogICAgICAgICAgICAgICAgICAg"
+"ICAgICAgICAgYW5kcm9pZDp0ZXh0Q29sb3I9IkBhbmRyb2lkOmNvbG9yL3doaXRlIgogICAgICAg"
+"ICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDp0ZXh0U2l6ZT0iQGRpbWVuL3RzXzI0IiAvPgoK"
+"ICAgICAgICAgICAgICAgICAgICAgICAgPFNwYWNlCiAgICAgICAgICAgICAgICAgICAgICAgICAg"
+"ICBhbmRyb2lkOmxheW91dF93aWR0aD0iMGRwIgogICAgICAgICAgICAgICAgICAgICAgICAgICAg"
+"YW5kcm9pZDpsYXlvdXRfaGVpZ2h0PSJ3cmFwX2NvbnRlbnQiCiAgICAgICAgICAgICAgICAgICAg"
+"ICAgICAgICBhbmRyb2lkOmxheW91dF93ZWlnaHQ9IjEiIC8+CgogICAgICAgICAgICAgICAgICAg"
+"ICAgICA8VGV4dFZpZXcKICAgICAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6aWQ9IkAr"
+"aWQvbTN1OEFkVGV4dCIKICAgICAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0"
+"X3dpZHRoPSJ3cmFwX2NvbnRlbnQiCiAgICAgICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lk"
+"OmxheW91dF9oZWlnaHQ9IndyYXBfY29udGVudCIKICAgICAgICAgICAgICAgICAgICAgICAgICAg"
+"IGFuZHJvaWQ6dGV4dENvbG9yPSJAYW5kcm9pZDpjb2xvci93aGl0ZSIKICAgICAgICAgICAgICAg"
+"ICAgICAgICAgICAgIGFuZHJvaWQ6dGV4dFNpemU9IkBkaW1lbi90c18yNCIgLz4KCiAgICAgICAg"
+"ICAgICAgICAgICAgICAgIDxUZXh0VmlldwogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5k"
+"cm9pZDpsYXlvdXRfd2lkdGg9IndyYXBfY29udGVudCIKICAgICAgICAgICAgICAgICAgICAgICAg"
+"ICAgIGFuZHJvaWQ6bGF5b3V0X2hlaWdodD0id3JhcF9jb250ZW50IgogICAgICAgICAgICAgICAg"
+"ICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfbWFyZ2luU3RhcnQ9IkBkaW1lbi92c18xMCIKICAg"
+"ICAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X21hcmdpbkxlZnQ9IkBkaW1l"
+"bi92c18xMCIKICAgICAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6dGV4dD0iPiIKICAg"
+"ICAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6dGV4dENvbG9yPSJAYW5kcm9pZDpjb2xv"
+"ci93aGl0ZSIKICAgICAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6dGV4dFNpemU9IkBk"
+"aW1lbi90c18zMCIgLz4KICAgICAgICAgICAgICAgICAgICA8L0xpbmVhckxheW91dD4KICAgICAg"
+"ICAgICAgICAgIDwvTGluZWFyTGF5b3V0PgogICAgICAgICAgICA8L0xpbmVhckxheW91dD4KCgog"
+"ICAgICAgICAgICA8TGluZWFyTGF5b3V0CiAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlv"
+"dXRfd2lkdGg9Im1hdGNoX3BhcmVudCIKICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91"
+"dF9oZWlnaHQ9IkBkaW1lbi92c182MCIKICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91"
+"dF9tYXJnaW5Cb3R0b209IkBkaW1lbi92c18xMCIKICAgICAgICAgICAgICAgICAgICBhbmRyb2lk"
+"OmZvY3VzYWJsZT0iZmFsc2UiCiAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpvcmllbnRhdGlv"
+"bj0iaG9yaXpvbnRhbCI+CgogICAgICAgICAgICAgICAgPExpbmVhckxheW91dAogICAgICAgICAg"
+"ICAgICAgICAgIGFuZHJvaWQ6aWQ9IkAraWQvZGFubXVPcGVuIgogICAgICAgICAgICAgICAgICAg"
+"IGFuZHJvaWQ6bGF5b3V0X3dpZHRoPSJAZGltZW4vdnNfMCIKICAgICAgICAgICAgICAgICAgICBh"
+"bmRyb2lkOmxheW91dF9oZWlnaHQ9Im1hdGNoX3BhcmVudCIKICAgICAgICAgICAgICAgICAgICBh"
+"bmRyb2lkOmxheW91dF9tYXJnaW5FbmQ9IkBkaW1lbi92c181IgogICAgICAgICAgICAgICAgICAg"
+"IGFuZHJvaWQ6bGF5b3V0X21hcmdpblJpZ2h0PSJAZGltZW4vdnNfNSIKICAgICAgICAgICAgICAg"
+"ICAgICBhbmRyb2lkOmxheW91dF93ZWlnaHQ9IjEiCiAgICAgICAgICAgICAgICAgICAgYW5kcm9p"
+"ZDpiYWNrZ3JvdW5kPSJAZHJhd2FibGUvc2hhcGVfc2V0dGluZ19tb2RlbF9mb2N1cyIKICAgICAg"
+"ICAgICAgICAgICAgICBhbmRyb2lkOmZvY3VzYWJsZT0idHJ1ZSIKICAgICAgICAgICAgICAgICAg"
+"ICBhbmRyb2lkOmdyYXZpdHk9ImNlbnRlcl92ZXJ0aWNhbCIKICAgICAgICAgICAgICAgICAgICBh"
+"bmRyb2lkOm9yaWVudGF0aW9uPSJob3Jpem9udGFsIgogICAgICAgICAgICAgICAgICAgIGFuZHJv"
+"aWQ6cGFkZGluZ0xlZnQ9IkBkaW1lbi92c18yMCIKICAgICAgICAgICAgICAgICAgICBhbmRyb2lk"
+"OnBhZGRpbmdSaWdodD0iQGRpbWVuL3ZzXzIwIj4KCiAgICAgICAgICAgICAgICAgICAgPFRleHRW"
+"aWV3CiAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X3dpZHRoPSJ3cmFwX2Nv"
+"bnRlbnQiCiAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X2hlaWdodD0id3Jh"
+"cF9jb250ZW50IgogICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOnRleHQ9IuW8ueW5lSIK"
+"ICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDp0ZXh0Q29sb3I9IkBhbmRyb2lkOmNvbG9y"
+"L3doaXRlIgogICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOnRleHRTaXplPSJAZGltZW4v"
+"dHNfMjQiIC8+CgogICAgICAgICAgICAgICAgICAgIDxTcGFjZQogICAgICAgICAgICAgICAgICAg"
+"ICAgICBhbmRyb2lkOmxheW91dF93aWR0aD0iMGRwIgogICAgICAgICAgICAgICAgICAgICAgICBh"
+"bmRyb2lkOmxheW91dF9oZWlnaHQ9IndyYXBfY29udGVudCIKICAgICAgICAgICAgICAgICAgICAg"
+"ICAgYW5kcm9pZDpsYXlvdXRfd2VpZ2h0PSIxIiAvPgoKICAgICAgICAgICAgICAgICAgICA8VGV4"
+"dFZpZXcKICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDppZD0iQCtpZC9kYW5tdU9wZW5U"
+"ZXh0IgogICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF93aWR0aD0id3JhcF9j"
+"b250ZW50IgogICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF9oZWlnaHQ9Indy"
+"YXBfY29udGVudCIKICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDp0ZXh0Q29sb3I9IkBh"
+"bmRyb2lkOmNvbG9yL3doaXRlIgogICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOnRleHRT"
+"aXplPSJAZGltZW4vdHNfMjQiIC8+CgogICAgICAgICAgICAgICAgICAgIDxUZXh0VmlldwogICAg"
+"ICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF93aWR0aD0id3JhcF9jb250ZW50Igog"
+"ICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF9oZWlnaHQ9IndyYXBfY29udGVu"
+"dCIKICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfbWFyZ2luU3RhcnQ9IkBk"
+"aW1lbi92c18xMCIKICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfbWFyZ2lu"
+"TGVmdD0iQGRpbWVuL3ZzXzEwIgogICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOnRleHQ9"
+"Ij4iCiAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6dGV4dENvbG9yPSJAYW5kcm9pZDpj"
+"b2xvci93aGl0ZSIKICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDp0ZXh0U2l6ZT0iQGRp"
+"bWVuL3RzXzMwIiAvPgoKICAgICAgICAgICAgICAgIDwvTGluZWFyTGF5b3V0PgoKICAgICAgICAg"
+"ICAgICAgIDxMaW5lYXJMYXlvdXQKICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmlkPSJAK2lk"
+"L2Rhbm11QXBpIgogICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X3dpZHRoPSJAZGlt"
+"ZW4vdnNfMCIKICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF9oZWlnaHQ9Im1hdGNo"
+"X3BhcmVudCIKICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF9tYXJnaW5TdGFydD0i"
+"QGRpbWVuL3ZzXzUiCiAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfbWFyZ2luTGVm"
+"dD0iQGRpbWVuL3ZzXzUiCiAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfd2VpZ2h0"
+"PSIxIgogICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6YmFja2dyb3VuZD0iQGRyYXdhYmxlL3No"
+"YXBlX3NldHRpbmdfbW9kZWxfZm9jdXMiCiAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpmb2N1"
+"c2FibGU9InRydWUiCiAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpncmF2aXR5PSJjZW50ZXJf"
+"dmVydGljYWwiCiAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpvcmllbnRhdGlvbj0iaG9yaXpv"
+"bnRhbCIKICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOnBhZGRpbmdMZWZ0PSJAZGltZW4vdnNf"
+"MjAiCiAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpwYWRkaW5nUmlnaHQ9IkBkaW1lbi92c18y"
+"MCI+CgogICAgICAgICAgICAgICAgICAgIDxUZXh0VmlldwogICAgICAgICAgICAgICAgICAgICAg"
+"ICBhbmRyb2lkOmxheW91dF93aWR0aD0id3JhcF9jb250ZW50IgogICAgICAgICAgICAgICAgICAg"
+"ICAgICBhbmRyb2lkOmxheW91dF9oZWlnaHQ9IndyYXBfY29udGVudCIKICAgICAgICAgICAgICAg"
+"ICAgICAgICAgYW5kcm9pZDp0ZXh0PSLlvLnluZXlnLDlnYAiCiAgICAgICAgICAgICAgICAgICAg"
+"ICAgIGFuZHJvaWQ6dGV4dENvbG9yPSJAYW5kcm9pZDpjb2xvci93aGl0ZSIKICAgICAgICAgICAg"
+"ICAgICAgICAgICAgYW5kcm9pZDp0ZXh0U2l6ZT0iQGRpbWVuL3RzXzI0IiAvPgoKICAgICAgICAg"
+"ICAgICAgICAgICA8U3BhY2UKICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRf"
+"d2lkdGg9IkBkaW1lbi92c18xMCIKICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlv"
+"dXRfaGVpZ2h0PSJ3cmFwX2NvbnRlbnQiIC8+CgogICAgICAgICAgICAgICAgICAgIDxUZXh0Vmll"
+"dwogICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmlkPSJAK2lkL2Rhbm11QXBpVGV4dCIK"
+"ICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfd2lkdGg9IkBkaW1lbi92c18w"
+"IgogICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF9oZWlnaHQ9IndyYXBfY29u"
+"dGVudCIKICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfd2VpZ2h0PSIxIgog"
+"ICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmVsbGlwc2l6ZT0ibWlkZGxlIgogICAgICAg"
+"ICAgICAgICAgICAgICAgICBhbmRyb2lkOmdyYXZpdHk9InJpZ2h0IgogICAgICAgICAgICAgICAg"
+"ICAgICAgICBhbmRyb2lkOnNpbmdsZUxpbmU9InRydWUiCiAgICAgICAgICAgICAgICAgICAgICAg"
+"IGFuZHJvaWQ6dGV4dENvbG9yPSJAYW5kcm9pZDpjb2xvci93aGl0ZSIKICAgICAgICAgICAgICAg"
+"ICAgICAgICAgYW5kcm9pZDp0ZXh0U2l6ZT0iQGRpbWVuL3RzXzI0IiAvPgoKICAgICAgICAgICAg"
+"ICAgICAgICA8VGV4dFZpZXcKICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRf"
+"d2lkdGg9IndyYXBfY29udGVudCIKICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlv"
+"dXRfaGVpZ2h0PSJ3cmFwX2NvbnRlbnQiCiAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6"
+"bGF5b3V0X21hcmdpblN0YXJ0PSJAZGltZW4vdnNfMTAiCiAgICAgICAgICAgICAgICAgICAgICAg"
+"IGFuZHJvaWQ6bGF5b3V0X21hcmdpbkxlZnQ9IkBkaW1lbi92c18xMCIKICAgICAgICAgICAgICAg"
+"ICAgICAgICAgYW5kcm9pZDp0ZXh0PSI+IgogICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lk"
+"OnRleHRDb2xvcj0iQGFuZHJvaWQ6Y29sb3Ivd2hpdGUiCiAgICAgICAgICAgICAgICAgICAgICAg"
+"IGFuZHJvaWQ6dGV4dFNpemU9IkBkaW1lbi90c18zMCIgLz4KICAgICAgICAgICAgICAgIDwvTGlu"
+"ZWFyTGF5b3V0PgogICAgICAgICAgICA8L0xpbmVhckxheW91dD4KCgogICAgICAgICAgICA8TGlu"
+"ZWFyTGF5b3V0CiAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfd2lkdGg9Im1hdGNo"
+"X3BhcmVudCIKICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF9oZWlnaHQ9IkBkaW1l"
+"bi92c182MCIKICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF9tYXJnaW5Cb3R0b209"
+"IkBkaW1lbi92c18xMCIKICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmZvY3VzYWJsZT0iZmFs"
+"c2UiCiAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpvcmllbnRhdGlvbj0iaG9yaXpvbnRhbCI+"
+"CgogICAgICAgICAgICAgICAgPExpbmVhckxheW91dAogICAgICAgICAgICAgICAgICAgICAgICBh"
+"bmRyb2lkOmlkPSJAK2lkL2xsUmVuZGVyIgogICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lk"
+"OmxheW91dF93aWR0aD0iQGRpbWVuL3ZzXzAiCiAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJv"
+"aWQ6bGF5b3V0X2hlaWdodD0ibWF0Y2hfcGFyZW50IgogICAgICAgICAgICAgICAgICAgICAgICBh"
+"bmRyb2lkOmxheW91dF9tYXJnaW5FbmQ9IkBkaW1lbi92c181IgogICAgICAgICAgICAgICAgICAg"
+"ICAgICBhbmRyb2lkOmxheW91dF9tYXJnaW5SaWdodD0iQGRpbWVuL3ZzXzUiCiAgICAgICAgICAg"
+"ICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X3dlaWdodD0iMSIKICAgICAgICAgICAgICAgICAg"
+"ICAgICAgYW5kcm9pZDpiYWNrZ3JvdW5kPSJAZHJhd2FibGUvc2hhcGVfc2V0dGluZ19tb2RlbF9m"
+"b2N1cyIKICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpmb2N1c2FibGU9InRydWUiCiAg"
+"ICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6Z3Jhdml0eT0iY2VudGVyX3ZlcnRpY2FsIgog"
+"ICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOm9yaWVudGF0aW9uPSJob3Jpem9udGFsIgog"
+"ICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOnBhZGRpbmdMZWZ0PSJAZGltZW4vdnNfMjAi"
+"CiAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6cGFkZGluZ1JpZ2h0PSJAZGltZW4vdnNf"
+"MjAiPgoKICAgICAgICAgICAgICAgICAgICA8VGV4dFZpZXcKICAgICAgICAgICAgICAgICAgICAg"
+"ICAgICAgIGFuZHJvaWQ6bGF5b3V0X3dpZHRoPSJ3cmFwX2NvbnRlbnQiCiAgICAgICAgICAgICAg"
+"ICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF9oZWlnaHQ9IndyYXBfY29udGVudCIKICAgICAg"
+"ICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6dGV4dD0i5riy5p+T5pa55byPIgogICAgICAg"
+"ICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDp0ZXh0Q29sb3I9IkBhbmRyb2lkOmNvbG9yL3do"
+"aXRlIgogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDp0ZXh0U2l6ZT0iQGRpbWVu"
+"L3RzXzI0IiAvPgoKICAgICAgICAgICAgICAgICAgICA8U3BhY2UKICAgICAgICAgICAgICAgICAg"
+"ICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X3dpZHRoPSIwZHAiCiAgICAgICAgICAgICAgICAgICAg"
+"ICAgICAgICBhbmRyb2lkOmxheW91dF9oZWlnaHQ9IndyYXBfY29udGVudCIKICAgICAgICAgICAg"
+"ICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X3dlaWdodD0iMSIgLz4KCiAgICAgICAgICAg"
+"ICAgICAgICAgPFRleHRWaWV3CiAgICAgICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmlk"
+"PSJAK2lkL3R2UmVuZGVyVHlwZSIKICAgICAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6"
+"bGF5b3V0X3dpZHRoPSJ3cmFwX2NvbnRlbnQiCiAgICAgICAgICAgICAgICAgICAgICAgICAgICBh"
+"bmRyb2lkOmxheW91dF9oZWlnaHQ9IndyYXBfY29udGVudCIKICAgICAgICAgICAgICAgICAgICAg"
+"ICAgICAgIGFuZHJvaWQ6dGV4dENvbG9yPSJAYW5kcm9pZDpjb2xvci93aGl0ZSIKICAgICAgICAg"
+"ICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6dGV4dFNpemU9IkBkaW1lbi90c18yNCIgLz4KCiAg"
+"ICAgICAgICAgICAgICAgICAgPFRleHRWaWV3CiAgICAgICAgICAgICAgICAgICAgICAgICAgICBh"
+"bmRyb2lkOmxheW91dF93aWR0aD0id3JhcF9jb250ZW50IgogICAgICAgICAgICAgICAgICAgICAg"
+"ICAgICAgYW5kcm9pZDpsYXlvdXRfaGVpZ2h0PSJ3cmFwX2NvbnRlbnQiCiAgICAgICAgICAgICAg"
+"ICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF9tYXJnaW5TdGFydD0iQGRpbWVuL3ZzXzEwIgog"
+"ICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfbWFyZ2luTGVmdD0iQGRp"
+"bWVuL3ZzXzEwIgogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDp0ZXh0PSI+Igog"
+"ICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDp0ZXh0Q29sb3I9IkBhbmRyb2lkOmNv"
+"bG9yL3doaXRlIgogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDp0ZXh0U2l6ZT0i"
+"QGRpbWVuL3RzXzMwIiAvPgogICAgICAgICAgICAgICAgPC9MaW5lYXJMYXlvdXQ+CgogICAgICAg"
+"ICAgICAgICAgPExpbmVhckxheW91dAogICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxh"
+"eW91dF93aWR0aD0iQGRpbWVuL3ZzXzAiCiAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6"
+"bGF5b3V0X2hlaWdodD0ibWF0Y2hfcGFyZW50IgogICAgICAgICAgICAgICAgICAgICAgICBhbmRy"
+"b2lkOmxheW91dF9tYXJnaW5TdGFydD0iQGRpbWVuL3ZzXzUiCiAgICAgICAgICAgICAgICAgICAg"
+"ICAgIGFuZHJvaWQ6bGF5b3V0X21hcmdpbkxlZnQ9IkBkaW1lbi92c181IgogICAgICAgICAgICAg"
+"ICAgICAgICAgICBhbmRyb2lkOmxheW91dF93ZWlnaHQ9IjEiCiAgICAgICAgICAgICAgICAgICAg"
+"ICAgIGFuZHJvaWQ6Zm9jdXNhYmxlPSJmYWxzZSIKICAgICAgICAgICAgICAgICAgICAgICAgYW5k"
+"cm9pZDpvcmllbnRhdGlvbj0iaG9yaXpvbnRhbCI+CgogICAgICAgICAgICAgICAgICAgIDxMaW5l"
+"YXJMYXlvdXQKICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDppZD0iQCtpZC9hdXRvU3dp"
+"dGNoTGluZSIKICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfd2lkdGg9IkBk"
+"aW1lbi92c18wIgogICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF9oZWlnaHQ9"
+"Im1hdGNoX3BhcmVudCIKICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfbWFy"
+"Z2luRW5kPSJAZGltZW4vdnNfNSIKICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlv"
+"dXRfbWFyZ2luUmlnaHQ9IkBkaW1lbi92c181IgogICAgICAgICAgICAgICAgICAgICAgICBhbmRy"
+"b2lkOmxheW91dF93ZWlnaHQ9IjEiCiAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6YmFj"
+"a2dyb3VuZD0iQGRyYXdhYmxlL3NoYXBlX3NldHRpbmdfbW9kZWxfZm9jdXMiCiAgICAgICAgICAg"
+"ICAgICAgICAgICAgIGFuZHJvaWQ6Zm9jdXNhYmxlPSJ0cnVlIgogICAgICAgICAgICAgICAgICAg"
+"ICAgICBhbmRyb2lkOmdyYXZpdHk9ImNlbnRlcl92ZXJ0aWNhbCIKICAgICAgICAgICAgICAgICAg"
+"ICAgICAgYW5kcm9pZDpvcmllbnRhdGlvbj0iaG9yaXpvbnRhbCIKICAgICAgICAgICAgICAgICAg"
+"ICAgICAgYW5kcm9pZDpwYWRkaW5nTGVmdD0iQGRpbWVuL3ZzXzIwIgogICAgICAgICAgICAgICAg"
+"ICAgICAgICBhbmRyb2lkOnBhZGRpbmdSaWdodD0iQGRpbWVuL3ZzXzIwIj4KCiAgICAgICAgICAg"
+"ICAgICAgICAgPFRleHRWaWV3CiAgICAgICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxh"
+"eW91dF93aWR0aD0id3JhcF9jb250ZW50IgogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5k"
+"cm9pZDpsYXlvdXRfaGVpZ2h0PSJ3cmFwX2NvbnRlbnQiCiAgICAgICAgICAgICAgICAgICAgICAg"
+"ICAgICBhbmRyb2lkOnRleHQ9IuiHquWKqOaNoue6vyIKICAgICAgICAgICAgICAgICAgICAgICAg"
+"ICAgIGFuZHJvaWQ6dGV4dENvbG9yPSJAYW5kcm9pZDpjb2xvci93aGl0ZSIKICAgICAgICAgICAg"
+"ICAgICAgICAgICAgICAgIGFuZHJvaWQ6dGV4dFNpemU9IkBkaW1lbi90c18yNCIgLz4KCiAgICAg"
+"ICAgICAgICAgICAgICAgPFNwYWNlCiAgICAgICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lk"
+"OmxheW91dF93aWR0aD0iMGRwIgogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDps"
+"YXlvdXRfaGVpZ2h0PSJ3cmFwX2NvbnRlbnQiCiAgICAgICAgICAgICAgICAgICAgICAgICAgICBh"
+"bmRyb2lkOmxheW91dF93ZWlnaHQ9IjEiIC8+CgogICAgICAgICAgICAgICAgICAgIDxUZXh0Vmll"
+"dwogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDppZD0iQCtpZC9hdXRvU3dpdGNo"
+"TGluZVRleHQiCiAgICAgICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF93aWR0"
+"aD0id3JhcF9jb250ZW50IgogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlv"
+"dXRfaGVpZ2h0PSJ3cmFwX2NvbnRlbnQiCiAgICAgICAgICAgICAgICAgICAgICAgICAgICBhbmRy"
+"b2lkOnRleHRDb2xvcj0iQGFuZHJvaWQ6Y29sb3Ivd2hpdGUiCiAgICAgICAgICAgICAgICAgICAg"
+"ICAgICAgICBhbmRyb2lkOnRleHRTaXplPSJAZGltZW4vdHNfMjQiIC8+CgogICAgICAgICAgICAg"
+"ICAgICAgIDxUZXh0VmlldwogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlv"
+"dXRfd2lkdGg9IndyYXBfY29udGVudCIKICAgICAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJv"
+"aWQ6bGF5b3V0X2hlaWdodD0id3JhcF9jb250ZW50IgogICAgICAgICAgICAgICAgICAgICAgICAg"
+"ICAgYW5kcm9pZDpsYXlvdXRfbWFyZ2luU3RhcnQ9IkBkaW1lbi92c18xMCIKICAgICAgICAgICAg"
+"ICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X21hcmdpbkxlZnQ9IkBkaW1lbi92c18xMCIK"
+"ICAgICAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6dGV4dD0iPiIKICAgICAgICAgICAg"
+"ICAgICAgICAgICAgICAgIGFuZHJvaWQ6dGV4dENvbG9yPSJAYW5kcm9pZDpjb2xvci93aGl0ZSIK"
+"ICAgICAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6dGV4dFNpemU9IkBkaW1lbi90c18z"
+"MCIgLz4KICAgICAgICAgICAgICAgIDwvTGluZWFyTGF5b3V0PgoKICAgICAgICAgICAgICAgIDxM"
+"aW5lYXJMYXlvdXQKICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDppZD0iQCtpZC9sbERu"
+"cyIKICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfd2lkdGg9IkBkaW1lbi92"
+"c18wIgogICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF9oZWlnaHQ9Im1hdGNo"
+"X3BhcmVudCIKICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfbWFyZ2luU3Rh"
+"cnQ9IkBkaW1lbi92c181IgogICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF9t"
+"YXJnaW5MZWZ0PSJAZGltZW4vdnNfNSIKICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDps"
+"YXlvdXRfd2VpZ2h0PSIxIgogICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmJhY2tncm91"
+"bmQ9IkBkcmF3YWJsZS9zaGFwZV9zZXR0aW5nX21vZGVsX2ZvY3VzIgogICAgICAgICAgICAgICAg"
+"ICAgICAgICBhbmRyb2lkOmZvY3VzYWJsZT0idHJ1ZSIKICAgICAgICAgICAgICAgICAgICAgICAg"
+"YW5kcm9pZDpncmF2aXR5PSJjZW50ZXJfdmVydGljYWwiCiAgICAgICAgICAgICAgICAgICAgICAg"
+"IGFuZHJvaWQ6b3JpZW50YXRpb249Imhvcml6b250YWwiCiAgICAgICAgICAgICAgICAgICAgICAg"
+"IGFuZHJvaWQ6cGFkZGluZ0xlZnQ9IkBkaW1lbi92c18yMCIKICAgICAgICAgICAgICAgICAgICAg"
+"ICAgYW5kcm9pZDpwYWRkaW5nUmlnaHQ9IkBkaW1lbi92c18yMCI+CgogICAgICAgICAgICAgICAg"
+"ICAgIDxUZXh0VmlldwogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRf"
+"d2lkdGg9IndyYXBfY29udGVudCIKICAgICAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6"
+"bGF5b3V0X2hlaWdodD0id3JhcF9jb250ZW50IgogICAgICAgICAgICAgICAgICAgICAgICAgICAg"
+"YW5kcm9pZDp0ZXh0PSLlronlhahETlMiCiAgICAgICAgICAgICAgICAgICAgICAgICAgICBhbmRy"
+"b2lkOnRleHRDb2xvcj0iQGFuZHJvaWQ6Y29sb3Ivd2hpdGUiCiAgICAgICAgICAgICAgICAgICAg"
+"ICAgICAgICBhbmRyb2lkOnRleHRTaXplPSJAZGltZW4vdHNfMjQiIC8+CgogICAgICAgICAgICAg"
+"ICAgICAgIDxTcGFjZQogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRf"
+"d2lkdGg9IjBkcCIKICAgICAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X2hl"
+"aWdodD0id3JhcF9jb250ZW50IgogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDps"
+"YXlvdXRfd2VpZ2h0PSIxIiAvPgoKICAgICAgICAgICAgICAgICAgICA8VGV4dFZpZXcKICAgICAg"
+"ICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6aWQ9IkAraWQvdHZEbnMiCiAgICAgICAgICAg"
+"ICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF93aWR0aD0id3JhcF9jb250ZW50IgogICAg"
+"ICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfaGVpZ2h0PSJ3cmFwX2NvbnRl"
+"bnQiCiAgICAgICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOnRleHRDb2xvcj0iQGFuZHJv"
+"aWQ6Y29sb3Ivd2hpdGUiCiAgICAgICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOnRleHRT"
+"aXplPSJAZGltZW4vdHNfMjQiIC8+CgogICAgICAgICAgICAgICAgICAgIDxUZXh0VmlldwogICAg"
+"ICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfd2lkdGg9IndyYXBfY29udGVu"
+"dCIKICAgICAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X2hlaWdodD0id3Jh"
+"cF9jb250ZW50IgogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfbWFy"
+"Z2luU3RhcnQ9IkBkaW1lbi92c18xMCIKICAgICAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJv"
+"aWQ6bGF5b3V0X21hcmdpbkxlZnQ9IkBkaW1lbi92c18xMCIKICAgICAgICAgICAgICAgICAgICAg"
+"ICAgICAgIGFuZHJvaWQ6dGV4dD0iPiIKICAgICAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJv"
+"aWQ6dGV4dENvbG9yPSJAYW5kcm9pZDpjb2xvci93aGl0ZSIKICAgICAgICAgICAgICAgICAgICAg"
+"ICAgICAgIGFuZHJvaWQ6dGV4dFNpemU9IkBkaW1lbi90c18zMCIgLz4KICAgICAgICAgICAgICAg"
+"ICAgICA8L0xpbmVhckxheW91dD4KICAgICAgICAgICAgICAgIDwvTGluZWFyTGF5b3V0PgoKCiAg"
+"ICAgICAgICAgIDwvTGluZWFyTGF5b3V0PgoKICAgICAgICAgICAgPExpbmVhckxheW91dAogICAg"
+"ICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X3dpZHRoPSJtYXRjaF9wYXJlbnQiCiAgICAg"
+"ICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfaGVpZ2h0PSJAZGltZW4vdnNfNjAiCiAgICAg"
+"ICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfbWFyZ2luQm90dG9tPSJAZGltZW4vdnNfMTAi"
+"CiAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpmb2N1c2FibGU9ImZhbHNlIgogICAgICAgICAg"
+"ICAgICAgICAgIGFuZHJvaWQ6b3JpZW50YXRpb249Imhvcml6b250YWwiPgoKICAgICAgICAgICAg"
+"ICAgIDxMaW5lYXJMYXlvdXQKICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDppZD0iQCtp"
+"ZC9sbFBhcnNlV2ViVmV3IgogICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF93"
+"aWR0aD0iQGRpbWVuL3ZzXzAiCiAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0"
+"X2hlaWdodD0ibWF0Y2hfcGFyZW50IgogICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxh"
+"eW91dF9tYXJnaW5FbmQ9IkBkaW1lbi92c181IgogICAgICAgICAgICAgICAgICAgICAgICBhbmRy"
+"b2lkOmxheW91dF9tYXJnaW5SaWdodD0iQGRpbWVuL3ZzXzUiCiAgICAgICAgICAgICAgICAgICAg"
+"ICAgIGFuZHJvaWQ6bGF5b3V0X3dlaWdodD0iMSIKICAgICAgICAgICAgICAgICAgICAgICAgYW5k"
+"cm9pZDpiYWNrZ3JvdW5kPSJAZHJhd2FibGUvc2hhcGVfc2V0dGluZ19tb2RlbF9mb2N1cyIKICAg"
+"ICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpmb2N1c2FibGU9InRydWUiCiAgICAgICAgICAg"
+"ICAgICAgICAgICAgIGFuZHJvaWQ6Z3Jhdml0eT0iY2VudGVyX3ZlcnRpY2FsIgogICAgICAgICAg"
+"ICAgICAgICAgICAgICBhbmRyb2lkOm9yaWVudGF0aW9uPSJob3Jpem9udGFsIgogICAgICAgICAg"
+"ICAgICAgICAgICAgICBhbmRyb2lkOnBhZGRpbmdMZWZ0PSJAZGltZW4vdnNfMjAiCiAgICAgICAg"
+"ICAgICAgICAgICAgICAgIGFuZHJvaWQ6cGFkZGluZ1JpZ2h0PSJAZGltZW4vdnNfMjAiPgoKICAg"
+"ICAgICAgICAgICAgICAgICA8VGV4dFZpZXcKICAgICAgICAgICAgICAgICAgICAgICAgICAgIGFu"
+"ZHJvaWQ6bGF5b3V0X3dpZHRoPSJ3cmFwX2NvbnRlbnQiCiAgICAgICAgICAgICAgICAgICAgICAg"
+"ICAgICBhbmRyb2lkOmxheW91dF9oZWlnaHQ9IndyYXBfY29udGVudCIKICAgICAgICAgICAgICAg"
+"ICAgICAgICAgICAgIGFuZHJvaWQ6dGV4dD0i5ZeF5o6iV2VidmlldyIKICAgICAgICAgICAgICAg"
+"ICAgICAgICAgICAgIGFuZHJvaWQ6dGV4dENvbG9yPSJAYW5kcm9pZDpjb2xvci93aGl0ZSIKICAg"
+"ICAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6dGV4dFNpemU9IkBkaW1lbi90c18yNCIg"
+"Lz4KCiAgICAgICAgICAgICAgICAgICAgPFNwYWNlCiAgICAgICAgICAgICAgICAgICAgICAgICAg"
+"ICBhbmRyb2lkOmxheW91dF93aWR0aD0iMGRwIgogICAgICAgICAgICAgICAgICAgICAgICAgICAg"
+"YW5kcm9pZDpsYXlvdXRfaGVpZ2h0PSJ3cmFwX2NvbnRlbnQiCiAgICAgICAgICAgICAgICAgICAg"
+"ICAgICAgICBhbmRyb2lkOmxheW91dF93ZWlnaHQ9IjEiIC8+CgogICAgICAgICAgICAgICAgICAg"
+"IDxUZXh0VmlldwogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDppZD0iQCtpZC90"
+"dlBhcnNlV2ViVmlldyIKICAgICAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0"
+"X3dpZHRoPSJ3cmFwX2NvbnRlbnQiCiAgICAgICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lk"
+"OmxheW91dF9oZWlnaHQ9IndyYXBfY29udGVudCIKICAgICAgICAgICAgICAgICAgICAgICAgICAg"
+"IGFuZHJvaWQ6dGV4dD0i57O757uf6Ieq5bimIgogICAgICAgICAgICAgICAgICAgICAgICAgICAg"
+"YW5kcm9pZDp0ZXh0Q29sb3I9IkBhbmRyb2lkOmNvbG9yL3doaXRlIgogICAgICAgICAgICAgICAg"
+"ICAgICAgICAgICAgYW5kcm9pZDp0ZXh0U2l6ZT0iQGRpbWVuL3RzXzI0IiAvPgoKICAgICAgICAg"
+"ICAgICAgICAgICA8VGV4dFZpZXcKICAgICAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6"
+"bGF5b3V0X3dpZHRoPSJ3cmFwX2NvbnRlbnQiCiAgICAgICAgICAgICAgICAgICAgICAgICAgICBh"
+"bmRyb2lkOmxheW91dF9oZWlnaHQ9IndyYXBfY29udGVudCIKICAgICAgICAgICAgICAgICAgICAg"
+"ICAgICAgIGFuZHJvaWQ6bGF5b3V0X21hcmdpblN0YXJ0PSJAZGltZW4vdnNfMTAiCiAgICAgICAg"
+"ICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF9tYXJnaW5MZWZ0PSJAZGltZW4vdnNf"
+"MTAiCiAgICAgICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOnRleHQ9Ij4iCiAgICAgICAg"
+"ICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOnRleHRDb2xvcj0iQGFuZHJvaWQ6Y29sb3Ivd2hp"
+"dGUiCiAgICAgICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOnRleHRTaXplPSJAZGltZW4v"
+"dHNfMzAiIC8+CiAgICAgICAgICAgICAgICA8L0xpbmVhckxheW91dD4KCgogICAgICAgICAgICAg"
+"ICAgPExpbmVhckxheW91dAogICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X3dpZHRo"
+"PSJAZGltZW4vdnNfMCIKICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF9oZWlnaHQ9"
+"Im1hdGNoX3BhcmVudCIKICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF9tYXJnaW5T"
+"dGFydD0iQGRpbWVuL3ZzXzUiCiAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfbWFy"
+"Z2luTGVmdD0iQGRpbWVuL3ZzXzUiCiAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRf"
+"d2VpZ2h0PSIxIgogICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6Zm9jdXNhYmxlPSJmYWxzZSIK"
+"ICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOm9yaWVudGF0aW9uPSJob3Jpem9udGFsIj4KCiAg"
+"ICAgICAgICAgICAgICAgICAgPExpbmVhckxheW91dAogICAgICAgICAgICAgICAgICAgICAgICBh"
+"bmRyb2lkOmlkPSJAK2lkL2xsSGlzdG9yeU1lcmdlIgogICAgICAgICAgICAgICAgICAgICAgICBh"
+"bmRyb2lkOmxheW91dF93aWR0aD0iQGRpbWVuL3ZzXzAiCiAgICAgICAgICAgICAgICAgICAgICAg"
+"IGFuZHJvaWQ6bGF5b3V0X2hlaWdodD0ibWF0Y2hfcGFyZW50IgogICAgICAgICAgICAgICAgICAg"
+"ICAgICBhbmRyb2lkOmxheW91dF9tYXJnaW5FbmQ9IkBkaW1lbi92c181IgogICAgICAgICAgICAg"
+"ICAgICAgICAgICBhbmRyb2lkOmxheW91dF9tYXJnaW5SaWdodD0iQGRpbWVuL3ZzXzUiCiAgICAg"
+"ICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X3dlaWdodD0iMSIKICAgICAgICAgICAg"
+"ICAgICAgICAgICAgYW5kcm9pZDpiYWNrZ3JvdW5kPSJAZHJhd2FibGUvc2hhcGVfc2V0dGluZ19t"
+"b2RlbF9mb2N1cyIKICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpmb2N1c2FibGU9InRy"
+"dWUiCiAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6Z3Jhdml0eT0iY2VudGVyX3ZlcnRp"
+"Y2FsIgogICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOm9yaWVudGF0aW9uPSJob3Jpem9u"
+"dGFsIgogICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOnBhZGRpbmdMZWZ0PSJAZGltZW4v"
+"dnNfMjAiCiAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6cGFkZGluZ1JpZ2h0PSJAZGlt"
+"ZW4vdnNfMjAiPgoKICAgICAgICAgICAgICAgICAgICAgICAgPFRleHRWaWV3CiAgICAgICAgICAg"
+"ICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF93aWR0aD0id3JhcF9jb250ZW50IgogICAg"
+"ICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfaGVpZ2h0PSJ3cmFwX2NvbnRl"
+"bnQiCiAgICAgICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOnRleHQ9IuWOhuWPsuWQiOW5"
+"tiIKICAgICAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6dGV4dENvbG9yPSJAYW5kcm9p"
+"ZDpjb2xvci93aGl0ZSIKICAgICAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6dGV4dFNp"
+"emU9IkBkaW1lbi90c18yNCIgLz4KCiAgICAgICAgICAgICAgICAgICAgICAgIDxTcGFjZQogICAg"
+"ICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfd2lkdGg9IjBkcCIKICAgICAg"
+"ICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X2hlaWdodD0id3JhcF9jb250ZW50"
+"IgogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfd2VpZ2h0PSIxIiAv"
+"PgoKICAgICAgICAgICAgICAgICAgICAgICAgPFRleHRWaWV3CiAgICAgICAgICAgICAgICAgICAg"
+"ICAgICAgICBhbmRyb2lkOmlkPSJAK2lkL3R2SGlzdG9yeU1lcmdlIgogICAgICAgICAgICAgICAg"
+"ICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfd2lkdGg9IndyYXBfY29udGVudCIKICAgICAgICAg"
+"ICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X2hlaWdodD0id3JhcF9jb250ZW50Igog"
+"ICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDp0ZXh0Q29sb3I9IkBhbmRyb2lkOmNv"
+"bG9yL3doaXRlIgogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDp0ZXh0U2l6ZT0i"
+"QGRpbWVuL3RzXzI0IiAvPgoKICAgICAgICAgICAgICAgICAgICAgICAgPFRleHRWaWV3CiAgICAg"
+"ICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF93aWR0aD0id3JhcF9jb250ZW50"
+"IgogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfaGVpZ2h0PSJ3cmFw"
+"X2NvbnRlbnQiCiAgICAgICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF9tYXJn"
+"aW5TdGFydD0iQGRpbWVuL3ZzXzEwIgogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9p"
+"ZDpsYXlvdXRfbWFyZ2luTGVmdD0iQGRpbWVuL3ZzXzEwIgogICAgICAgICAgICAgICAgICAgICAg"
+"ICAgICAgYW5kcm9pZDp0ZXh0PSI+IgogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9p"
+"ZDp0ZXh0Q29sb3I9IkBhbmRyb2lkOmNvbG9yL3doaXRlIgogICAgICAgICAgICAgICAgICAgICAg"
+"ICAgICAgYW5kcm9pZDp0ZXh0U2l6ZT0iQGRpbWVuL3RzXzMwIiAvPgogICAgICAgICAgICAgICAg"
+"ICAgIDwvTGluZWFyTGF5b3V0PgogICAgICAgICAgICAgICAgICAgIDxMaW5lYXJMYXlvdXQKICAg"
+"ICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDppZD0iQCtpZC9sbEhpc3RvcnlOdW0iCiAgICAg"
+"ICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X3dpZHRoPSJAZGltZW4vdnNfMCIKICAg"
+"ICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfaGVpZ2h0PSJtYXRjaF9wYXJlbnQi"
+"CiAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X21hcmdpblN0YXJ0PSJAZGlt"
+"ZW4vdnNfNSIKICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfbWFyZ2luTGVm"
+"dD0iQGRpbWVuL3ZzXzUiCiAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X3dl"
+"aWdodD0iMSIKICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpiYWNrZ3JvdW5kPSJAZHJh"
+"d2FibGUvc2hhcGVfc2V0dGluZ19tb2RlbF9mb2N1cyIKICAgICAgICAgICAgICAgICAgICAgICAg"
+"YW5kcm9pZDpmb2N1c2FibGU9InRydWUiCiAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6"
+"Z3Jhdml0eT0iY2VudGVyX3ZlcnRpY2FsIgogICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lk"
+"Om9yaWVudGF0aW9uPSJob3Jpem9udGFsIgogICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lk"
+"OnBhZGRpbmdMZWZ0PSJAZGltZW4vdnNfMjAiCiAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJv"
+"aWQ6cGFkZGluZ1JpZ2h0PSJAZGltZW4vdnNfMjAiPgoKICAgICAgICAgICAgICAgICAgICAgICAg"
+"PFRleHRWaWV3CiAgICAgICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF93aWR0"
+"aD0id3JhcF9jb250ZW50IgogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlv"
+"dXRfaGVpZ2h0PSJ3cmFwX2NvbnRlbnQiCiAgICAgICAgICAgICAgICAgICAgICAgICAgICBhbmRy"
+"b2lkOnRleHQ9IuWOhuWPsuiusOW9lSIKICAgICAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJv"
+"aWQ6dGV4dENvbG9yPSJAYW5kcm9pZDpjb2xvci93aGl0ZSIKICAgICAgICAgICAgICAgICAgICAg"
+"ICAgICAgIGFuZHJvaWQ6dGV4dFNpemU9IkBkaW1lbi90c18yNCIgLz4KCiAgICAgICAgICAgICAg"
+"ICAgICAgICAgIDxTcGFjZQogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlv"
+"dXRfd2lkdGg9IjBkcCIKICAgICAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0"
+"X2hlaWdodD0id3JhcF9jb250ZW50IgogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9p"
+"ZDpsYXlvdXRfd2VpZ2h0PSIxIiAvPgoKICAgICAgICAgICAgICAgICAgICAgICAgPFRleHRWaWV3"
+"CiAgICAgICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmlkPSJAK2lkL3R2SGlzdG9yeU51"
+"bSIKICAgICAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X3dpZHRoPSJ3cmFw"
+"X2NvbnRlbnQiCiAgICAgICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF9oZWln"
+"aHQ9IndyYXBfY29udGVudCIKICAgICAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6dGV4"
+"dENvbG9yPSJAYW5kcm9pZDpjb2xvci93aGl0ZSIKICAgICAgICAgICAgICAgICAgICAgICAgICAg"
+"IGFuZHJvaWQ6dGV4dFNpemU9IkBkaW1lbi90c18yNCIgLz4KCiAgICAgICAgICAgICAgICAgICAg"
+"ICAgIDxUZXh0VmlldwogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRf"
+"d2lkdGg9IndyYXBfY29udGVudCIKICAgICAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6"
+"bGF5b3V0X2hlaWdodD0id3JhcF9jb250ZW50IgogICAgICAgICAgICAgICAgICAgICAgICAgICAg"
+"YW5kcm9pZDpsYXlvdXRfbWFyZ2luU3RhcnQ9IkBkaW1lbi92c18xMCIKICAgICAgICAgICAgICAg"
+"ICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X21hcmdpbkxlZnQ9IkBkaW1lbi92c18xMCIKICAg"
+"ICAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6dGV4dD0iPiIKICAgICAgICAgICAgICAg"
+"ICAgICAgICAgICAgIGFuZHJvaWQ6dGV4dENvbG9yPSJAYW5kcm9pZDpjb2xvci93aGl0ZSIKICAg"
+"ICAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6dGV4dFNpemU9IkBkaW1lbi90c18zMCIg"
+"Lz4KICAgICAgICAgICAgICAgICAgICA8L0xpbmVhckxheW91dD4KICAgICAgICAgICAgICAgIDwv"
+"TGluZWFyTGF5b3V0PgoKCiAgICAgICAgICAgIDwvTGluZWFyTGF5b3V0PgoKICAgICAgICAgICAg"
+"PExpbmVhckxheW91dAogICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X3dpZHRoPSJt"
+"YXRjaF9wYXJlbnQiCiAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfaGVpZ2h0PSJA"
+"ZGltZW4vdnNfNjAiCiAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfbWFyZ2luQm90"
+"dG9tPSJAZGltZW4vdnNfMTAiCiAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpmb2N1c2FibGU9"
+"ImZhbHNlIgogICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6b3JpZW50YXRpb249Imhvcml6b250"
+"YWwiPgoKICAgICAgICAgICAgICAgIDxMaW5lYXJMYXlvdXQKICAgICAgICAgICAgICAgICAgICBh"
+"bmRyb2lkOmxheW91dF93aWR0aD0iQGRpbWVuL3ZzXzAiCiAgICAgICAgICAgICAgICAgICAgYW5k"
+"cm9pZDpsYXlvdXRfaGVpZ2h0PSJtYXRjaF9wYXJlbnQiCiAgICAgICAgICAgICAgICAgICAgYW5k"
+"cm9pZDpsYXlvdXRfbWFyZ2luRW5kPSJAZGltZW4vdnNfNSIKICAgICAgICAgICAgICAgICAgICBh"
+"bmRyb2lkOmxheW91dF9tYXJnaW5SaWdodD0iQGRpbWVuL3ZzXzUiCiAgICAgICAgICAgICAgICAg"
+"ICAgYW5kcm9pZDpsYXlvdXRfd2VpZ2h0PSIxIgogICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6"
+"Zm9jdXNhYmxlPSJmYWxzZSIKICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOm9yaWVudGF0aW9u"
+"PSJob3Jpem9udGFsIj4KCiAgICAgICAgICAgICAgICAgICAgPExpbmVhckxheW91dAogICAgICAg"
+"ICAgICAgICAgICAgICAgICBhbmRyb2lkOmlkPSJAK2lkL2xsV3AiCiAgICAgICAgICAgICAgICAg"
+"ICAgICAgIGFuZHJvaWQ6bGF5b3V0X3dpZHRoPSJAZGltZW4vdnNfMCIKICAgICAgICAgICAgICAg"
+"ICAgICAgICAgYW5kcm9pZDpsYXlvdXRfaGVpZ2h0PSJtYXRjaF9wYXJlbnQiCiAgICAgICAgICAg"
+"ICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X21hcmdpbkVuZD0iQGRpbWVuL3ZzXzUiCiAgICAg"
+"ICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X21hcmdpblJpZ2h0PSJAZGltZW4vdnNf"
+"NSIKICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfd2VpZ2h0PSIxIgogICAg"
+"ICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmJhY2tncm91bmQ9IkBkcmF3YWJsZS9zaGFwZV9z"
+"ZXR0aW5nX21vZGVsX2ZvY3VzIgogICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmZvY3Vz"
+"YWJsZT0idHJ1ZSIKICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpncmF2aXR5PSJjZW50"
+"ZXJfdmVydGljYWwiCiAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6b3JpZW50YXRpb249"
+"Imhvcml6b250YWwiCiAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6cGFkZGluZ0xlZnQ9"
+"IkBkaW1lbi92c18yMCIKICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpwYWRkaW5nUmln"
+"aHQ9IkBkaW1lbi92c18yMCI+CgogICAgICAgICAgICAgICAgICAgICAgICA8VGV4dFZpZXcKICAg"
+"ICAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X3dpZHRoPSJ3cmFwX2NvbnRl"
+"bnQiCiAgICAgICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF9oZWlnaHQ9Indy"
+"YXBfY29udGVudCIKICAgICAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6dGV4dD0i5o2i"
+"5byg5aOB57q4IgogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDp0ZXh0Q29sb3I9"
+"IkBhbmRyb2lkOmNvbG9yL3doaXRlIgogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9p"
+"ZDp0ZXh0U2l6ZT0iQGRpbWVuL3RzXzI0IiAvPgoKICAgICAgICAgICAgICAgICAgICAgICAgPFNw"
+"YWNlCiAgICAgICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF93aWR0aD0iMGRw"
+"IgogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfaGVpZ2h0PSJ3cmFw"
+"X2NvbnRlbnQiCiAgICAgICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF93ZWln"
+"aHQ9IjEiIC8+CgogICAgICAgICAgICAgICAgICAgICAgICA8VGV4dFZpZXcKICAgICAgICAgICAg"
+"ICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X3dpZHRoPSJ3cmFwX2NvbnRlbnQiCiAgICAg"
+"ICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF9oZWlnaHQ9IndyYXBfY29udGVu"
+"dCIKICAgICAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X21hcmdpblN0YXJ0"
+"PSJAZGltZW4vdnNfMTAiCiAgICAgICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91"
+"dF9tYXJnaW5MZWZ0PSJAZGltZW4vdnNfMTAiCiAgICAgICAgICAgICAgICAgICAgICAgICAgICBh"
+"bmRyb2lkOnRleHQ9Ij4iCiAgICAgICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOnRleHRD"
+"b2xvcj0iQGFuZHJvaWQ6Y29sb3Ivd2hpdGUiCiAgICAgICAgICAgICAgICAgICAgICAgICAgICBh"
+"bmRyb2lkOnRleHRTaXplPSJAZGltZW4vdHNfMzAiIC8+CiAgICAgICAgICAgICAgICAgICAgPC9M"
+"aW5lYXJMYXlvdXQ+CgogICAgICAgICAgICAgICAgICAgIDxMaW5lYXJMYXlvdXQKICAgICAgICAg"
+"ICAgICAgICAgICAgICAgYW5kcm9pZDppZD0iQCtpZC9sbFdwUmVjb3ZlcnkiCiAgICAgICAgICAg"
+"ICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X3dpZHRoPSJAZGltZW4vdnNfMCIKICAgICAgICAg"
+"ICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfaGVpZ2h0PSJtYXRjaF9wYXJlbnQiCiAgICAg"
+"ICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X21hcmdpblN0YXJ0PSJAZGltZW4vdnNf"
+"NSIKICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfbWFyZ2luTGVmdD0iQGRp"
+"bWVuL3ZzXzUiCiAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X3dlaWdodD0i"
+"MSIKICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpiYWNrZ3JvdW5kPSJAZHJhd2FibGUv"
+"c2hhcGVfc2V0dGluZ19tb2RlbF9mb2N1cyIKICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9p"
+"ZDpmb2N1c2FibGU9InRydWUiCiAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6Z3Jhdml0"
+"eT0iY2VudGVyX3ZlcnRpY2FsIgogICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOm9yaWVu"
+"dGF0aW9uPSJob3Jpem9udGFsIgogICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOnBhZGRp"
+"bmdMZWZ0PSJAZGltZW4vdnNfMjAiCiAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6cGFk"
+"ZGluZ1JpZ2h0PSJAZGltZW4vdnNfMjAiPgoKICAgICAgICAgICAgICAgICAgICAgICAgPFRleHRW"
+"aWV3CiAgICAgICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF93aWR0aD0id3Jh"
+"cF9jb250ZW50IgogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfaGVp"
+"Z2h0PSJ3cmFwX2NvbnRlbnQiCiAgICAgICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOnRl"
+"eHQ9IumHjee9ruWjgee6uCIKICAgICAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6dGV4"
+"dENvbG9yPSJAYW5kcm9pZDpjb2xvci93aGl0ZSIKICAgICAgICAgICAgICAgICAgICAgICAgICAg"
+"IGFuZHJvaWQ6dGV4dFNpemU9IkBkaW1lbi90c18yNCIgLz4KCiAgICAgICAgICAgICAgICAgICAg"
+"ICAgIDxTcGFjZQogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfd2lk"
+"dGg9IjBkcCIKICAgICAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X2hlaWdo"
+"dD0id3JhcF9jb250ZW50IgogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlv"
+"dXRfd2VpZ2h0PSIxIiAvPgoKICAgICAgICAgICAgICAgICAgICAgICAgPFRleHRWaWV3CiAgICAg"
+"ICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF93aWR0aD0id3JhcF9jb250ZW50"
+"IgogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfaGVpZ2h0PSJ3cmFw"
+"X2NvbnRlbnQiCiAgICAgICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF9tYXJn"
+"aW5TdGFydD0iQGRpbWVuL3ZzXzEwIgogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9p"
+"ZDpsYXlvdXRfbWFyZ2luTGVmdD0iQGRpbWVuL3ZzXzEwIgogICAgICAgICAgICAgICAgICAgICAg"
+"ICAgICAgYW5kcm9pZDp0ZXh0PSI+IgogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9p"
+"ZDp0ZXh0Q29sb3I9IkBhbmRyb2lkOmNvbG9yL3doaXRlIgogICAgICAgICAgICAgICAgICAgICAg"
+"ICAgICAgYW5kcm9pZDp0ZXh0U2l6ZT0iQGRpbWVuL3RzXzMwIiAvPgogICAgICAgICAgICAgICAg"
+"ICAgIDwvTGluZWFyTGF5b3V0PgogICAgICAgICAgICAgICAgPC9MaW5lYXJMYXlvdXQ+CgogICAg"
+"ICAgICAgICAgICAgPExpbmVhckxheW91dAogICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5"
+"b3V0X3dpZHRoPSJAZGltZW4vdnNfMCIKICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91"
+"dF9oZWlnaHQ9Im1hdGNoX3BhcmVudCIKICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91"
+"dF9tYXJnaW5TdGFydD0iQGRpbWVuL3ZzXzUiCiAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDps"
+"YXlvdXRfbWFyZ2luTGVmdD0iQGRpbWVuL3ZzXzUiCiAgICAgICAgICAgICAgICAgICAgYW5kcm9p"
+"ZDpsYXlvdXRfd2VpZ2h0PSIxIgogICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6Zm9jdXNhYmxl"
+"PSJmYWxzZSIKICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOm9yaWVudGF0aW9uPSJob3Jpem9u"
+"dGFsIj4KCiAgICAgICAgICAgICAgICAgICAgPExpbmVhckxheW91dAogICAgICAgICAgICAgICAg"
+"ICAgICAgICBhbmRyb2lkOmlkPSJAK2lkL2xsU2NhbGUiCiAgICAgICAgICAgICAgICAgICAgICAg"
+"IGFuZHJvaWQ6bGF5b3V0X3dpZHRoPSJAZGltZW4vdnNfMCIKICAgICAgICAgICAgICAgICAgICAg"
+"ICAgYW5kcm9pZDpsYXlvdXRfaGVpZ2h0PSJtYXRjaF9wYXJlbnQiCiAgICAgICAgICAgICAgICAg"
+"ICAgICAgIGFuZHJvaWQ6bGF5b3V0X21hcmdpbkVuZD0iQGRpbWVuL3ZzXzUiCiAgICAgICAgICAg"
+"ICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X21hcmdpblJpZ2h0PSJAZGltZW4vdnNfNSIKICAg"
+"ICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfd2VpZ2h0PSIxIgogICAgICAgICAg"
+"ICAgICAgICAgICAgICBhbmRyb2lkOmJhY2tncm91bmQ9IkBkcmF3YWJsZS9zaGFwZV9zZXR0aW5n"
+"X21vZGVsX2ZvY3VzIgogICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmZvY3VzYWJsZT0i"
+"dHJ1ZSIKICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpncmF2aXR5PSJjZW50ZXJfdmVy"
+"dGljYWwiCiAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6b3JpZW50YXRpb249Imhvcml6"
+"b250YWwiCiAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6cGFkZGluZ0xlZnQ9IkBkaW1l"
+"bi92c18yMCIKICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpwYWRkaW5nUmlnaHQ9IkBk"
+"aW1lbi92c18yMCI+CgogICAgICAgICAgICAgICAgICAgICAgICA8VGV4dFZpZXcKICAgICAgICAg"
+"ICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X3dpZHRoPSJ3cmFwX2NvbnRlbnQiCiAg"
+"ICAgICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF9oZWlnaHQ9IndyYXBfY29u"
+"dGVudCIKICAgICAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6dGV4dD0i55S76Z2i57yp"
+"5pS+IgogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDp0ZXh0Q29sb3I9IkBhbmRy"
+"b2lkOmNvbG9yL3doaXRlIgogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDp0ZXh0"
+"U2l6ZT0iQGRpbWVuL3RzXzI0IiAvPgoKICAgICAgICAgICAgICAgICAgICAgICAgPFNwYWNlCiAg"
+"ICAgICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF93aWR0aD0iMGRwIgogICAg"
+"ICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfaGVpZ2h0PSJ3cmFwX2NvbnRl"
+"bnQiCiAgICAgICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF93ZWlnaHQ9IjEi"
+"IC8+CgogICAgICAgICAgICAgICAgICAgICAgICA8VGV4dFZpZXcKICAgICAgICAgICAgICAgICAg"
+"ICAgICAgICAgIGFuZHJvaWQ6aWQ9IkAraWQvdHZTY2FsZVR5cGUiCiAgICAgICAgICAgICAgICAg"
+"ICAgICAgICAgICBhbmRyb2lkOmxheW91dF93aWR0aD0id3JhcF9jb250ZW50IgogICAgICAgICAg"
+"ICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfaGVpZ2h0PSJ3cmFwX2NvbnRlbnQiCiAg"
+"ICAgICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOnRleHRDb2xvcj0iQGFuZHJvaWQ6Y29s"
+"b3Ivd2hpdGUiCiAgICAgICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOnRleHRTaXplPSJA"
+"ZGltZW4vdHNfMjQiIC8+CgogICAgICAgICAgICAgICAgICAgICAgICA8VGV4dFZpZXcKICAgICAg"
+"ICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X3dpZHRoPSJ3cmFwX2NvbnRlbnQi"
+"CiAgICAgICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF9oZWlnaHQ9IndyYXBf"
+"Y29udGVudCIKICAgICAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X21hcmdp"
+"blN0YXJ0PSJAZGltZW4vdnNfMTAiCiAgICAgICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lk"
+"OmxheW91dF9tYXJnaW5MZWZ0PSJAZGltZW4vdnNfMTAiCiAgICAgICAgICAgICAgICAgICAgICAg"
+"ICAgICBhbmRyb2lkOnRleHQ9Ij4iCiAgICAgICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lk"
+"OnRleHRDb2xvcj0iQGFuZHJvaWQ6Y29sb3Ivd2hpdGUiCiAgICAgICAgICAgICAgICAgICAgICAg"
+"ICAgICBhbmRyb2lkOnRleHRTaXplPSJAZGltZW4vdHNfMzAiIC8+CiAgICAgICAgICAgICAgICAg"
+"ICAgPC9MaW5lYXJMYXlvdXQ+CgogICAgICAgICAgICAgICAgICAgIDxMaW5lYXJMYXlvdXQKICAg"
+"ICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDppZD0iQCtpZC9zaG93UHJldmlldyIKICAgICAg"
+"ICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfd2lkdGg9IkBkaW1lbi92c18wIgogICAg"
+"ICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF9oZWlnaHQ9Im1hdGNoX3BhcmVudCIK"
+"ICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfbWFyZ2luU3RhcnQ9IkBkaW1l"
+"bi92c181IgogICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF9tYXJnaW5MZWZ0"
+"PSJAZGltZW4vdnNfNSIKICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfd2Vp"
+"Z2h0PSIxIgogICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmJhY2tncm91bmQ9IkBkcmF3"
+"YWJsZS9zaGFwZV9zZXR0aW5nX21vZGVsX2ZvY3VzIgogICAgICAgICAgICAgICAgICAgICAgICBh"
+"bmRyb2lkOmZvY3VzYWJsZT0idHJ1ZSIKICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpn"
+"cmF2aXR5PSJjZW50ZXJfdmVydGljYWwiCiAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6"
+"b3JpZW50YXRpb249Imhvcml6b250YWwiCiAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6"
+"cGFkZGluZ0xlZnQ9IkBkaW1lbi92c18yMCIKICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9p"
+"ZDpwYWRkaW5nUmlnaHQ9IkBkaW1lbi92c18yMCI+CgogICAgICAgICAgICAgICAgICAgICAgICA8"
+"VGV4dFZpZXcKICAgICAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X3dpZHRo"
+"PSJ3cmFwX2NvbnRlbnQiCiAgICAgICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91"
+"dF9oZWlnaHQ9IndyYXBfY29udGVudCIKICAgICAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJv"
+"aWQ6dGV4dD0i56qX5Y+j6aKE6KeIIgogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9p"
+"ZDp0ZXh0Q29sb3I9IkBhbmRyb2lkOmNvbG9yL3doaXRlIgogICAgICAgICAgICAgICAgICAgICAg"
+"ICAgICAgYW5kcm9pZDp0ZXh0U2l6ZT0iQGRpbWVuL3RzXzI0IiAvPgoKICAgICAgICAgICAgICAg"
+"ICAgICAgICAgPFNwYWNlCiAgICAgICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91"
+"dF93aWR0aD0iMGRwIgogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRf"
+"aGVpZ2h0PSJ3cmFwX2NvbnRlbnQiCiAgICAgICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lk"
+"OmxheW91dF93ZWlnaHQ9IjEiIC8+CgogICAgICAgICAgICAgICAgICAgICAgICA8VGV4dFZpZXcK"
+"ICAgICAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6aWQ9IkAraWQvc2hvd1ByZXZpZXdU"
+"ZXh0IgogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfd2lkdGg9Indy"
+"YXBfY29udGVudCIKICAgICAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X2hl"
+"aWdodD0id3JhcF9jb250ZW50IgogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDp0"
+"ZXh0Q29sb3I9IkBhbmRyb2lkOmNvbG9yL3doaXRlIgogICAgICAgICAgICAgICAgICAgICAgICAg"
+"ICAgYW5kcm9pZDp0ZXh0U2l6ZT0iQGRpbWVuL3RzXzI0IiAvPgoKICAgICAgICAgICAgICAgICAg"
+"ICAgICAgPFRleHRWaWV3CiAgICAgICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91"
+"dF93aWR0aD0id3JhcF9jb250ZW50IgogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9p"
+"ZDpsYXlvdXRfaGVpZ2h0PSJ3cmFwX2NvbnRlbnQiCiAgICAgICAgICAgICAgICAgICAgICAgICAg"
+"ICBhbmRyb2lkOmxheW91dF9tYXJnaW5TdGFydD0iQGRpbWVuL3ZzXzEwIgogICAgICAgICAgICAg"
+"ICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfbWFyZ2luTGVmdD0iQGRpbWVuL3ZzXzEwIgog"
+"ICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDp0ZXh0PSI+IgogICAgICAgICAgICAg"
+"ICAgICAgICAgICAgICAgYW5kcm9pZDp0ZXh0Q29sb3I9IkBhbmRyb2lkOmNvbG9yL3doaXRlIgog"
+"ICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDp0ZXh0U2l6ZT0iQGRpbWVuL3RzXzMw"
+"IiAvPgogICAgICAgICAgICAgICAgICAgIDwvTGluZWFyTGF5b3V0PgogICAgICAgICAgICAgICAg"
+"PC9MaW5lYXJMYXlvdXQ+CgoKICAgICAgICAgICAgPC9MaW5lYXJMYXlvdXQ+CgogICAgICAgICAg"
+"ICA8TGluZWFyTGF5b3V0CiAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF93aWR0aD0ibWF0"
+"Y2hfcGFyZW50IgogICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfaGVpZ2h0PSJAZGltZW4v"
+"dnNfNjAiCiAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF9tYXJnaW5Cb3R0b209IkBkaW1l"
+"bi92c18xMCIKICAgICAgICAgICAgICAgIGFuZHJvaWQ6Zm9jdXNhYmxlPSJmYWxzZSIKICAgICAg"
+"ICAgICAgICAgIGFuZHJvaWQ6b3JpZW50YXRpb249Imhvcml6b250YWwiPgoKICAgICAgICAgICAg"
+"ICAgIDxMaW5lYXJMYXlvdXQKICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF93aWR0"
+"aD0iQGRpbWVuL3ZzXzAiCiAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfaGVpZ2h0"
+"PSJtYXRjaF9wYXJlbnQiCiAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfd2VpZ2h0"
+"PSIxIgogICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X21hcmdpbkVuZD0iQGRpbWVu"
+"L3ZzXzUiCiAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfbWFyZ2luUmlnaHQ9IkBk"
+"aW1lbi92c181IgogICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6Zm9jdXNhYmxlPSJmYWxzZSIK"
+"ICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOm9yaWVudGF0aW9uPSJob3Jpem9udGFsIj4KCgog"
+"ICAgICAgICAgICAgICAgICAgIDxMaW5lYXJMYXlvdXQKICAgICAgICAgICAgICAgICAgICAgICAg"
+"YW5kcm9pZDppZD0iQCtpZC9sbElqa0NhY2hlUGxheSIKICAgICAgICAgICAgICAgICAgICAgICAg"
+"YW5kcm9pZDpsYXlvdXRfd2lkdGg9IkBkaW1lbi92c18wIgogICAgICAgICAgICAgICAgICAgICAg"
+"ICBhbmRyb2lkOmxheW91dF9oZWlnaHQ9Im1hdGNoX3BhcmVudCIKICAgICAgICAgICAgICAgICAg"
+"ICAgICAgYW5kcm9pZDpsYXlvdXRfbWFyZ2luRW5kPSJAZGltZW4vdnNfNSIKICAgICAgICAgICAg"
+"ICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfbWFyZ2luUmlnaHQ9IkBkaW1lbi92c181IgogICAg"
+"ICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF93ZWlnaHQ9IjEiCiAgICAgICAgICAg"
+"ICAgICAgICAgICAgIGFuZHJvaWQ6YmFja2dyb3VuZD0iQGRyYXdhYmxlL3NoYXBlX3NldHRpbmdf"
+"bW9kZWxfZm9jdXMiCiAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6Zm9jdXNhYmxlPSJ0"
+"cnVlIgogICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmdyYXZpdHk9ImNlbnRlcl92ZXJ0"
+"aWNhbCIKICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpvcmllbnRhdGlvbj0iaG9yaXpv"
+"bnRhbCIKICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpwYWRkaW5nTGVmdD0iQGRpbWVu"
+"L3ZzXzIwIgogICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOnBhZGRpbmdSaWdodD0iQGRp"
+"bWVuL3ZzXzIwIj4KCiAgICAgICAgICAgICAgICAgICAgICAgIDxUZXh0VmlldwogICAgICAgICAg"
+"ICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfd2lkdGg9IndyYXBfY29udGVudCIKICAg"
+"ICAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X2hlaWdodD0id3JhcF9jb250"
+"ZW50IgogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDp0ZXh0PSJJSkvnvJPlrZgi"
+"CiAgICAgICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOnRleHRDb2xvcj0iQGFuZHJvaWQ6"
+"Y29sb3Ivd2hpdGUiCiAgICAgICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOnRleHRTaXpl"
+"PSJAZGltZW4vdHNfMjQiIC8+CgogICAgICAgICAgICAgICAgICAgICAgICA8U3BhY2UKICAgICAg"
+"ICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X3dpZHRoPSIwZHAiCiAgICAgICAg"
+"ICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF9oZWlnaHQ9IndyYXBfY29udGVudCIK"
+"ICAgICAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X3dlaWdodD0iMSIgLz4K"
+"CiAgICAgICAgICAgICAgICAgICAgICAgIDxUZXh0VmlldwogICAgICAgICAgICAgICAgICAgICAg"
+"ICAgICAgYW5kcm9pZDppZD0iQCtpZC90dklqa0NhY2hlUGxheSIKICAgICAgICAgICAgICAgICAg"
+"ICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X3dpZHRoPSJ3cmFwX2NvbnRlbnQiCiAgICAgICAgICAg"
+"ICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF9oZWlnaHQ9IndyYXBfY29udGVudCIKICAg"
+"ICAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6dGV4dENvbG9yPSJAYW5kcm9pZDpjb2xv"
+"ci93aGl0ZSIKICAgICAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6dGV4dD0i5YWz6Zet"
+"IgogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDp0ZXh0U2l6ZT0iQGRpbWVuL3Rz"
+"XzI0IiAvPgoKICAgICAgICAgICAgICAgICAgICAgICAgPFRleHRWaWV3CiAgICAgICAgICAgICAg"
+"ICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF93aWR0aD0id3JhcF9jb250ZW50IgogICAgICAg"
+"ICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfaGVpZ2h0PSJ3cmFwX2NvbnRlbnQi"
+"CiAgICAgICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF9tYXJnaW5TdGFydD0i"
+"QGRpbWVuL3ZzXzEwIgogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRf"
+"bWFyZ2luTGVmdD0iQGRpbWVuL3ZzXzEwIgogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5k"
+"cm9pZDp0ZXh0PSI+IgogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDp0ZXh0Q29s"
+"b3I9IkBhbmRyb2lkOmNvbG9yL3doaXRlIgogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5k"
+"cm9pZDp0ZXh0U2l6ZT0iQGRpbWVuL3RzXzMwIiAvPgogICAgICAgICAgICAgICAgICAgIDwvTGlu"
+"ZWFyTGF5b3V0PgoKCiAgICAgICAgICAgICAgICAgICAgPExpbmVhckxheW91dAogICAgICAgICAg"
+"ICAgICAgICAgICAgICBhbmRyb2lkOmlkPSJAK2lkL2xsQ2xlYXJDYWNoZSIKICAgICAgICAgICAg"
+"ICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfd2lkdGg9IkBkaW1lbi92c18wIgogICAgICAgICAg"
+"ICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF9oZWlnaHQ9Im1hdGNoX3BhcmVudCIKICAgICAg"
+"ICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfbWFyZ2luU3RhcnQ9IkBkaW1lbi92c181"
+"IgogICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF9tYXJnaW5MZWZ0PSJAZGlt"
+"ZW4vdnNfNSIKICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfd2VpZ2h0PSIx"
+"IgogICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmJhY2tncm91bmQ9IkBkcmF3YWJsZS9z"
+"aGFwZV9zZXR0aW5nX21vZGVsX2ZvY3VzIgogICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lk"
+"OmZvY3VzYWJsZT0idHJ1ZSIKICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpncmF2aXR5"
+"PSJjZW50ZXJfdmVydGljYWwiCiAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6b3JpZW50"
+"YXRpb249Imhvcml6b250YWwiCiAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6cGFkZGlu"
+"Z0xlZnQ9IkBkaW1lbi92c18yMCIKICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpwYWRk"
+"aW5nUmlnaHQ9IkBkaW1lbi92c18yMCI+CgogICAgICAgICAgICAgICAgICAgICAgICA8VGV4dFZp"
+"ZXcKICAgICAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X3dpZHRoPSJ3cmFw"
+"X2NvbnRlbnQiCiAgICAgICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF9oZWln"
+"aHQ9IndyYXBfY29udGVudCIKICAgICAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6dGV4"
+"dD0i5riF56m657yT5a2YIgogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDp0ZXh0"
+"Q29sb3I9IkBhbmRyb2lkOmNvbG9yL3doaXRlIgogICAgICAgICAgICAgICAgICAgICAgICAgICAg"
+"YW5kcm9pZDp0ZXh0U2l6ZT0iQGRpbWVuL3RzXzI0IiAvPgoKICAgICAgICAgICAgICAgICAgICAg"
+"ICAgPFNwYWNlCiAgICAgICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF93aWR0"
+"aD0iMGRwIgogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfaGVpZ2h0"
+"PSJ3cmFwX2NvbnRlbnQiCiAgICAgICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91"
+"dF93ZWlnaHQ9IjEiIC8+CgogICAgICAgICAgICAgICAgICAgICAgICA8VGV4dFZpZXcKICAgICAg"
+"ICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X3dpZHRoPSJ3cmFwX2NvbnRlbnQi"
+"CiAgICAgICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF9oZWlnaHQ9IndyYXBf"
+"Y29udGVudCIKICAgICAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X21hcmdp"
+"blN0YXJ0PSJAZGltZW4vdnNfMTAiCiAgICAgICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lk"
+"OmxheW91dF9tYXJnaW5MZWZ0PSJAZGltZW4vdnNfMTAiCiAgICAgICAgICAgICAgICAgICAgICAg"
+"ICAgICBhbmRyb2lkOnRleHQ9Ij4iCiAgICAgICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lk"
+"OnRleHRDb2xvcj0iQGFuZHJvaWQ6Y29sb3Ivd2hpdGUiCiAgICAgICAgICAgICAgICAgICAgICAg"
+"ICAgICBhbmRyb2lkOnRleHRTaXplPSJAZGltZW4vdHNfMzAiIC8+CiAgICAgICAgICAgICAgICAg"
+"ICAgPC9MaW5lYXJMYXlvdXQ+CiAgICAgICAgICAgICAgICA8L0xpbmVhckxheW91dD4KCgogICAg"
+"ICAgICAgICAgICAgPExpbmVhckxheW91dAogICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5"
+"b3V0X3dpZHRoPSJAZGltZW4vdnNfMCIKICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91"
+"dF9oZWlnaHQ9IkBkaW1lbi92c182MCIKICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91"
+"dF93ZWlnaHQ9IjEiCiAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfbWFyZ2luU3Rh"
+"cnQ9IkBkaW1lbi92c181IgogICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X21hcmdp"
+"bkxlZnQ9IkBkaW1lbi92c181IgogICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X21h"
+"cmdpbkJvdHRvbT0iQGRpbWVuL3ZzXzEwIgogICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6Zm9j"
+"dXNhYmxlPSJmYWxzZSIKICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOm9yaWVudGF0aW9uPSJo"
+"b3Jpem9udGFsIj4KCiAgICAgICAgICAgICAgICAgICAgPExpbmVhckxheW91dAogICAgICAgICAg"
+"ICAgICAgICAgICAgICBhbmRyb2lkOmlkPSJAK2lkL2xsQmFja3VwIgogICAgICAgICAgICAgICAg"
+"ICAgICAgICBhbmRyb2lkOmxheW91dF93aWR0aD0iQGRpbWVuL3ZzXzAiCiAgICAgICAgICAgICAg"
+"ICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X2hlaWdodD0ibWF0Y2hfcGFyZW50IgogICAgICAgICAg"
+"ICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF9tYXJnaW5FbmQ9IkBkaW1lbi92c181IgogICAg"
+"ICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF9tYXJnaW5SaWdodD0iQGRpbWVuL3Zz"
+"XzUiCiAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X3dlaWdodD0iMSIKICAg"
+"ICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpiYWNrZ3JvdW5kPSJAZHJhd2FibGUvc2hhcGVf"
+"c2V0dGluZ19tb2RlbF9mb2N1cyIKICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpmb2N1"
+"c2FibGU9InRydWUiCiAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6Z3Jhdml0eT0iY2Vu"
+"dGVyX3ZlcnRpY2FsIgogICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOm9yaWVudGF0aW9u"
+"PSJob3Jpem9udGFsIgogICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOnBhZGRpbmdMZWZ0"
+"PSJAZGltZW4vdnNfMjAiCiAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6cGFkZGluZ1Jp"
+"Z2h0PSJAZGltZW4vdnNfMjAiPgoKICAgICAgICAgICAgICAgICAgICAgICAgPFRleHRWaWV3CiAg"
+"ICAgICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF93aWR0aD0id3JhcF9jb250"
+"ZW50IgogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfaGVpZ2h0PSJ3"
+"cmFwX2NvbnRlbnQiCiAgICAgICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOnRleHQ9IuaV"
+"sOaNruWkh+S7vSIKICAgICAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6dGV4dENvbG9y"
+"PSJAYW5kcm9pZDpjb2xvci93aGl0ZSIKICAgICAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJv"
+"aWQ6dGV4dFNpemU9IkBkaW1lbi90c18yNCIgLz4KCiAgICAgICAgICAgICAgICAgICAgICAgIDxT"
+"cGFjZQogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfd2lkdGg9IjBk"
+"cCIKICAgICAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X2hlaWdodD0id3Jh"
+"cF9jb250ZW50IgogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfd2Vp"
+"Z2h0PSIxIiAvPgoKICAgICAgICAgICAgICAgICAgICAgICAgPFRleHRWaWV3CiAgICAgICAgICAg"
+"ICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF93aWR0aD0id3JhcF9jb250ZW50IgogICAg"
+"ICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfaGVpZ2h0PSJ3cmFwX2NvbnRl"
+"bnQiCiAgICAgICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF9tYXJnaW5TdGFy"
+"dD0iQGRpbWVuL3ZzXzEwIgogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlv"
+"dXRfbWFyZ2luTGVmdD0iQGRpbWVuL3ZzXzEwIgogICAgICAgICAgICAgICAgICAgICAgICAgICAg"
+"YW5kcm9pZDp0ZXh0PSI+IgogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDp0ZXh0"
+"Q29sb3I9IkBhbmRyb2lkOmNvbG9yL3doaXRlIgogICAgICAgICAgICAgICAgICAgICAgICAgICAg"
+"YW5kcm9pZDp0ZXh0U2l6ZT0iQGRpbWVuL3RzXzMwIiAvPgogICAgICAgICAgICAgICAgICAgIDwv"
+"TGluZWFyTGF5b3V0PgoKICAgICAgICAgICAgICAgICAgICA8TGluZWFyTGF5b3V0CiAgICAgICAg"
+"ICAgICAgICAgICAgICAgIGFuZHJvaWQ6aWQ9IkAraWQvbGxBYm91dCIKICAgICAgICAgICAgICAg"
+"ICAgICAgICAgYW5kcm9pZDpsYXlvdXRfd2lkdGg9IkBkaW1lbi92c18wIgogICAgICAgICAgICAg"
+"ICAgICAgICAgICBhbmRyb2lkOmxheW91dF9oZWlnaHQ9Im1hdGNoX3BhcmVudCIKICAgICAgICAg"
+"ICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfbWFyZ2luU3RhcnQ9IkBkaW1lbi92c181Igog"
+"ICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF9tYXJnaW5MZWZ0PSJAZGltZW4v"
+"dnNfNSIKICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfd2VpZ2h0PSIxIgog"
+"ICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmJhY2tncm91bmQ9IkBkcmF3YWJsZS9zaGFw"
+"ZV9zZXR0aW5nX21vZGVsX2ZvY3VzIgogICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmZv"
+"Y3VzYWJsZT0idHJ1ZSIKICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpncmF2aXR5PSJj"
+"ZW50ZXJfdmVydGljYWwiCiAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6b3JpZW50YXRp"
+"b249Imhvcml6b250YWwiCiAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6cGFkZGluZ0xl"
+"ZnQ9IkBkaW1lbi92c18yMCIKICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpwYWRkaW5n"
+"UmlnaHQ9IkBkaW1lbi92c18yMCI+CgogICAgICAgICAgICAgICAgICAgICAgICA8VGV4dFZpZXcK"
+"ICAgICAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X3dpZHRoPSJ3cmFwX2Nv"
+"bnRlbnQiCiAgICAgICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF9oZWlnaHQ9"
+"IndyYXBfY29udGVudCIKICAgICAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6dGV4dD0i"
+"5YWz5LqOIgogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDp0ZXh0Q29sb3I9IkBh"
+"bmRyb2lkOmNvbG9yL3doaXRlIgogICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDp0"
+"ZXh0U2l6ZT0iQGRpbWVuL3RzXzI0IiAvPgoKICAgICAgICAgICAgICAgICAgICAgICAgPFNwYWNl"
+"CiAgICAgICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF93aWR0aD0iMGRwIgog"
+"ICAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kcm9pZDpsYXlvdXRfaGVpZ2h0PSJ3cmFwX2Nv"
+"bnRlbnQiCiAgICAgICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF93ZWlnaHQ9"
+"IjEiIC8+CgogICAgICAgICAgICAgICAgICAgICAgICA8VGV4dFZpZXcKICAgICAgICAgICAgICAg"
+"ICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X3dpZHRoPSJ3cmFwX2NvbnRlbnQiCiAgICAgICAg"
+"ICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF9oZWlnaHQ9IndyYXBfY29udGVudCIK"
+"ICAgICAgICAgICAgICAgICAgICAgICAgICAgIGFuZHJvaWQ6bGF5b3V0X21hcmdpblN0YXJ0PSJA"
+"ZGltZW4vdnNfMTAiCiAgICAgICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOmxheW91dF9t"
+"YXJnaW5MZWZ0PSJAZGltZW4vdnNfMTAiCiAgICAgICAgICAgICAgICAgICAgICAgICAgICBhbmRy"
+"b2lkOnRleHQ9Ij4iCiAgICAgICAgICAgICAgICAgICAgICAgICAgICBhbmRyb2lkOnRleHRDb2xv"
+"cj0iQGFuZHJvaWQ6Y29sb3Ivd2hpdGUiCiAgICAgICAgICAgICAgICAgICAgICAgICAgICBhbmRy"
+"b2lkOnRleHRTaXplPSJAZGltZW4vdHNfMzAiIC8+CiAgICAgICAgICAgICAgICAgICAgPC9MaW5l"
+"YXJMYXlvdXQ+CiAgICAgICAgICAgICAgICA8L0xpbmVhckxheW91dD4KCiAgICAgICAgICAgIDwv"
+"TGluZWFyTGF5b3V0PgoKICAgICAgICA8L0xpbmVhckxheW91dD4KICAgIDwvU2Nyb2xsVmlldz4K"
+"PC9GcmFtZUxheW91dD4K"
+)
+
+TK_SETTINGS_JAVA_B64 = (
+"cGFja2FnZSBjb20uZ2l0aHViLnR2Ym94Lm9zYy51aS5mcmFnbWVudDsKCmltcG9ydCBhbmRyb2lk"
+"LmNvbnRlbnQuRGlhbG9nSW50ZXJmYWNlOwppbXBvcnQgYW5kcm9pZC5jb250ZW50LkludGVudDsK"
+"aW1wb3J0IGFuZHJvaWQuZGF0YWJhc2UuQ3Vyc29yOwppbXBvcnQgYW5kcm9pZC5uZXQuVXJpOwpp"
+"bXBvcnQgYW5kcm9pZC5vcy5CdW5kbGU7CmltcG9ydCBhbmRyb2lkLm9zLkVudmlyb25tZW50Owpp"
+"bXBvcnQgYW5kcm9pZC5wcm92aWRlci5Eb2N1bWVudHNDb250cmFjdDsKaW1wb3J0IGFuZHJvaWQu"
+"cHJvdmlkZXIuT3BlbmFibGVDb2x1bW5zOwppbXBvcnQgYW5kcm9pZC5vcy5IYW5kbGVyOwppbXBv"
+"cnQgYW5kcm9pZC52aWV3LlZpZXc7CmltcG9ydCBhbmRyb2lkLndpZGdldC5MaW5lYXJMYXlvdXQ7"
+"CmltcG9ydCBhbmRyb2lkLndpZGdldC5UZXh0VmlldzsKaW1wb3J0IGFuZHJvaWQud2lkZ2V0LlRv"
+"YXN0OwoKaW1wb3J0IGFuZHJvaWR4LmFubm90YXRpb24uTm9uTnVsbDsKaW1wb3J0IGFuZHJvaWR4"
+"LnJlY3ljbGVydmlldy53aWRnZXQuRGlmZlV0aWw7CgppbXBvcnQgY29tLmdpdGh1Yi50dmJveC5v"
+"c2MuUjsKaW1wb3J0IGNvbS5naXRodWIudHZib3gub3NjLmFwaS5BcGlDb25maWc7CmltcG9ydCBj"
+"b20uZ2l0aHViLnR2Ym94Lm9zYy5hcGkuRGFubWFrdUFwaTsKaW1wb3J0IGNvbS5naXRodWIudHZi"
+"b3gub3NjLmJhc2UuQmFzZUFjdGl2aXR5OwppbXBvcnQgY29tLmdpdGh1Yi50dmJveC5vc2MuYmFz"
+"ZS5CYXNlTGF6eUZyYWdtZW50OwppbXBvcnQgY29tLmdpdGh1Yi50dmJveC5vc2MuYmVhbi5JSktD"
+"b2RlOwppbXBvcnQgY29tLmdpdGh1Yi50dmJveC5vc2MuYmVhbi5Tb3VyY2VCZWFuOwppbXBvcnQg"
+"Y29tLmdpdGh1Yi50dmJveC5vc2MuZXZlbnQuUmVmcmVzaEV2ZW50OwppbXBvcnQgY29tLmdpdGh1"
+"Yi50dmJveC5vc2MudWkuYWN0aXZpdHkuTG9jYWxGaWxlQWN0aXZpdHk7CmltcG9ydCBjb20uZ2l0"
+"aHViLnR2Ym94Lm9zYy51aS5hY3Rpdml0eS5TZXR0aW5nQWN0aXZpdHk7CmltcG9ydCBjb20uZ2l0"
+"aHViLnR2Ym94Lm9zYy51aS5hZGFwdGVyLkFwaUhpc3RvcnlEaWFsb2dBZGFwdGVyOwppbXBvcnQg"
+"Y29tLmdpdGh1Yi50dmJveC5vc2MudWkuYWRhcHRlci5TZWxlY3REaWFsb2dBZGFwdGVyOwppbXBv"
+"cnQgY29tLmdpdGh1Yi50dmJveC5vc2MudWkuZGlhbG9nLkFib3V0RGlhbG9nOwppbXBvcnQgY29t"
+"LmdpdGh1Yi50dmJveC5vc2MudWkuZGlhbG9nLkFwaURpYWxvZzsKaW1wb3J0IGNvbS5naXRodWIu"
+"dHZib3gub3NjLnVpLmRpYWxvZy5BcGlIaXN0b3J5RGlhbG9nOwppbXBvcnQgY29tLmdpdGh1Yi50"
+"dmJveC5vc2MudWkuZGlhbG9nLkJhY2t1cERpYWxvZzsKaW1wb3J0IGNvbS5naXRodWIudHZib3gu"
+"b3NjLnVpLmRpYWxvZy5EYW5tdUFwaURpYWxvZzsKaW1wb3J0IGNvbS5naXRodWIudHZib3gub3Nj"
+"LnVpLmRpYWxvZy5TZWFyY2hSZW1vdGVUdkRpYWxvZzsKaW1wb3J0IGNvbS5naXRodWIudHZib3gu"
+"b3NjLnVpLmRpYWxvZy5TZWxlY3REaWFsb2c7CmltcG9ydCBjb20uZ2l0aHViLnR2Ym94Lm9zYy51"
+"aS5kaWFsb2cuWFdhbGtJbml0RGlhbG9nOwppbXBvcnQgY29tLmdpdGh1Yi50dmJveC5vc2MudXRp"
+"bC5EYW5tdUhlbHBlcjsKaW1wb3J0IGNvbS5naXRodWIudHZib3gub3NjLnV0aWwuRmFzdENsaWNr"
+"Q2hlY2tVdGlsOwppbXBvcnQgY29tLmdpdGh1Yi50dmJveC5vc2MudXRpbC5GaWxlVXRpbHM7Cmlt"
+"cG9ydCBjb20uZ2l0aHViLnR2Ym94Lm9zYy51dGlsLkhhd2tDb25maWc7CmltcG9ydCBjb20uZ2l0"
+"aHViLnR2Ym94Lm9zYy51dGlsLkhpc3RvcnlIZWxwZXI7CmltcG9ydCBjb20uZ2l0aHViLnR2Ym94"
+"Lm9zYy51dGlsLkxPRzsKaW1wb3J0IGNvbS5naXRodWIudHZib3gub3NjLnV0aWwuT2tHb0hlbHBl"
+"cjsKaW1wb3J0IGNvbS5naXRodWIudHZib3gub3NjLnV0aWwuUGxheWVySGVscGVyOwppbXBvcnQg"
+"Y29tLmdpdGh1Yi50dmJveC5vc2Mudmlld21vZGVsLlNvdXJjZVZpZXdNb2RlbDsKaW1wb3J0IGNv"
+"bS5senkub2tnby5Pa0dvOwppbXBvcnQgY29tLmx6eS5va2dvLmNhbGxiYWNrLkZpbGVDYWxsYmFj"
+"azsKaW1wb3J0IGNvbS5senkub2tnby5tb2RlbC5Qcm9ncmVzczsKaW1wb3J0IGNvbS5senkub2tn"
+"by5tb2RlbC5SZXNwb25zZTsKaW1wb3J0IGNvbS5vcmhhbm9idXQuaGF3ay5IYXdrOwppbXBvcnQg"
+"Y29tLmhqcS5wZXJtaXNzaW9ucy5PblBlcm1pc3Npb25DYWxsYmFjazsKaW1wb3J0IGNvbS5oanEu"
+"cGVybWlzc2lvbnMuUGVybWlzc2lvbjsKaW1wb3J0IGNvbS5oanEucGVybWlzc2lvbnMuWFhQZXJt"
+"aXNzaW9uczsKCmltcG9ydCBvcmcuZ3JlZW5yb2JvdC5ldmVudGJ1cy5FdmVudEJ1czsKaW1wb3J0"
+"IG9yZy5qZXRicmFpbnMuYW5ub3RhdGlvbnMuTm90TnVsbDsKCmltcG9ydCBqYXZhLmlvLkZpbGU7"
+"CmltcG9ydCBqYXZhLmlvLkZpbGVPdXRwdXRTdHJlYW07CmltcG9ydCBqYXZhLmlvLklucHV0U3Ry"
+"ZWFtOwppbXBvcnQgamF2YS51dGlsLkFycmF5TGlzdDsKaW1wb3J0IGphdmEudXRpbC5MaXN0OwoK"
+"aW1wb3J0IG9raHR0cDMuSHR0cFVybDsKaW1wb3J0IHR2LmRhbm1ha3UuaWprLm1lZGlhLnBsYXll"
+"ci5JamtNZWRpYVBsYXllcjsKCi8qKgogKiBAYXV0aG9yIHBqNTY3CiAqIEBkYXRlIDoyMDIwLzEy"
+"LzIzCiAqIEBkZXNjcmlwdGlvbjoKICovCnB1YmxpYyBjbGFzcyBNb2RlbFNldHRpbmdGcmFnbWVu"
+"dCBleHRlbmRzIEJhc2VMYXp5RnJhZ21lbnQgewogICAgcHJpdmF0ZSBzdGF0aWMgZmluYWwgaW50"
+"IFJFUVVFU1RfTE9DQUxfQ09ORklHID0gMTAwMTsKICAgIHByaXZhdGUgVGV4dFZpZXcgdHZEZWJ1"
+"Z09wZW47CiAgICBwcml2YXRlIFRleHRWaWV3IHR2TWVkaWFDb2RlYzsKICAgIHByaXZhdGUgVGV4"
+"dFZpZXcgdHZQYXJzZVdlYlZpZXc7CiAgICBwcml2YXRlIFRleHRWaWV3IHR2UGxheTsKICAgIHBy"
+"aXZhdGUgVGV4dFZpZXcgdHZSZW5kZXI7CiAgICBwcml2YXRlIFRleHRWaWV3IHR2U2NhbGU7CiAg"
+"ICBwcml2YXRlIFRleHRWaWV3IHR2QXBpOwogICAgcHJpdmF0ZSBUZXh0VmlldyB0dkFwaUxpbmU7"
+"CiAgICBwcml2YXRlIFZpZXcgbGxBcGk7CiAgICBwcml2YXRlIFZpZXcgbGxBcGlIaXN0b3J5Owog"
+"ICAgcHJpdmF0ZSBWaWV3IGxsQXBpTGluZTsKICAgIHByaXZhdGUgVGV4dFZpZXcgdHZIb21lQXBp"
+"OwogICAgcHJpdmF0ZSBUZXh0VmlldyB0dkRuczsKICAgIHByaXZhdGUgVGV4dFZpZXcgdHZIb21l"
+"UmVjOwogICAgcHJpdmF0ZSBUZXh0VmlldyB0dkhpc3RvcnlOdW07CiAgICBwcml2YXRlIFRleHRW"
+"aWV3IHR2SGlzdG9yeU1lcmdlOwogICAgcHJpdmF0ZSBUZXh0VmlldyB0dlNlYXJjaFZpZXc7CiAg"
+"ICBwcml2YXRlIFRleHRWaWV3IHR2U2hvd1ByZXZpZXdUZXh0OwogICAgcHJpdmF0ZSBUZXh0Vmll"
+"dyB0dkZhc3RTZWFyY2hUZXh0OwogICAgcHJpdmF0ZSBUZXh0VmlldyB0dm0zdThBZFRleHQ7CiAg"
+"ICBwcml2YXRlIFRleHRWaWV3IHR2QXV0b1N3aXRjaExpbmVUZXh0OwogICAgcHJpdmF0ZSBUZXh0"
+"VmlldyB0dlJlY1N0eWxlVGV4dDsKICAgIHByaXZhdGUgVGV4dFZpZXcgdHZJamtDYWNoZVBsYXk7"
+"CiAgICBwcml2YXRlIFRleHRWaWV3IHR2SG9tZURlZmF1bHRTaG93OwogICAgcHJpdmF0ZSBBcGlE"
+"aWFsb2cgYXBpRGlhbG9nOwogICAgcHJpdmF0ZSBib29sZWFuIHNlbGVjdExvY2FsTGl2ZTsKICAg"
+"IHByaXZhdGUgVGV4dFZpZXcgdHZEYW5tdU9wZW5UZXh0OwogICAgcHJpdmF0ZSBUZXh0VmlldyB0"
+"dkRhbm11QXBpVGV4dDsKCiAgICBwdWJsaWMgc3RhdGljIE1vZGVsU2V0dGluZ0ZyYWdtZW50IG5l"
+"d0luc3RhbmNlKCkgewogICAgICAgIHJldHVybiBuZXcgTW9kZWxTZXR0aW5nRnJhZ21lbnQoKS5z"
+"ZXRBcmd1bWVudHMoKTsKICAgIH0KCiAgICBwdWJsaWMgTW9kZWxTZXR0aW5nRnJhZ21lbnQgc2V0"
+"QXJndW1lbnRzKCkgewogICAgICAgIHJldHVybiB0aGlzOwogICAgfQoKICAgIEBPdmVycmlkZQog"
+"ICAgcHJvdGVjdGVkIGludCBnZXRMYXlvdXRSZXNJRCgpIHsKICAgICAgICByZXR1cm4gUi5sYXlv"
+"dXQuZnJhZ21lbnRfbW9kZWw7CiAgICB9CgogICAgQE92ZXJyaWRlCiAgICBwcm90ZWN0ZWQgdm9p"
+"ZCBpbml0KCkgewogICAgICAgIHR2RmFzdFNlYXJjaFRleHQgPSBmaW5kVmlld0J5SWQoUi5pZC5z"
+"aG93RmFzdFNlYXJjaFRleHQpOwogICAgICAgIHR2RmFzdFNlYXJjaFRleHQuc2V0VGV4dChIYXdr"
+"LmdldChIYXdrQ29uZmlnLkZBU1RfU0VBUkNIX01PREUsIHRydWUpID8gIuW8gOWQryIgOiAi5YWz"
+"6ZetIik7CiAgICAgICAgdHZtM3U4QWRUZXh0ID0gZmluZFZpZXdCeUlkKFIuaWQubTN1OEFkVGV4"
+"dCk7CiAgICAgICAgdHZtM3U4QWRUZXh0LnNldFRleHQoSGF3ay5nZXQoSGF3a0NvbmZpZy5NM1U4"
+"X1BVUklGWSwgZmFsc2UpID8gIuW8gOWQryIgOiAi5YWz6ZetIik7CiAgICAgICAgdHZEYW5tdU9w"
+"ZW5UZXh0ID0gZmluZFZpZXdCeUlkKFIuaWQuZGFubXVPcGVuVGV4dCk7CiAgICAgICAgdHZEYW5t"
+"dU9wZW5UZXh0LnNldFRleHQoRGFubXVIZWxwZXIuaXNPcGVuKCkgPyAi5byA5ZCvIiA6ICLlhbPp"
+"l60iKTsKICAgICAgICB0dkRhbm11QXBpVGV4dCA9IGZpbmRWaWV3QnlJZChSLmlkLmRhbm11QXBp"
+"VGV4dCk7CiAgICAgICAgcmVmcmVzaERhbm11QXBpVGV4dCgpOwogICAgICAgIHR2QXV0b1N3aXRj"
+"aExpbmVUZXh0ID0gZmluZFZpZXdCeUlkKFIuaWQuYXV0b1N3aXRjaExpbmVUZXh0KTsKICAgICAg"
+"ICB0dkF1dG9Td2l0Y2hMaW5lVGV4dC5zZXRUZXh0KEhhd2suZ2V0KEhhd2tDb25maWcuQVVUT19T"
+"V0lUQ0hfTElORSwgdHJ1ZSkgPyAi5byA5ZCvIiA6ICLlhbPpl60iKTsKICAgICAgICB0dlJlY1N0"
+"eWxlVGV4dCA9IGZpbmRWaWV3QnlJZChSLmlkLnNob3dSZWNTdHlsZVRleHQpOwogICAgICAgIHR2"
+"UmVjU3R5bGVUZXh0LnNldFRleHQoSGF3ay5nZXQoSGF3a0NvbmZpZy5IT01FX1JFQ19TVFlMRSwg"
+"ZmFsc2UpID8gIuaYryIgOiAi5ZCmIik7CiAgICAgICAgdHZTaG93UHJldmlld1RleHQgPSBmaW5k"
+"Vmlld0J5SWQoUi5pZC5zaG93UHJldmlld1RleHQpOwogICAgICAgIHR2U2hvd1ByZXZpZXdUZXh0"
+"LnNldFRleHQoSGF3ay5nZXQoSGF3a0NvbmZpZy5TSE9XX1BSRVZJRVcsIHRydWUpID8gIuW8gOWQ"
+"ryIgOiAi5YWz6ZetIik7CiAgICAgICAgdHZEZWJ1Z09wZW4gPSBmaW5kVmlld0J5SWQoUi5pZC50"
+"dkRlYnVnT3Blbik7CiAgICAgICAgdHZQYXJzZVdlYlZpZXcgPSBmaW5kVmlld0J5SWQoUi5pZC50"
+"dlBhcnNlV2ViVmlldyk7CiAgICAgICAgdHZNZWRpYUNvZGVjID0gZmluZFZpZXdCeUlkKFIuaWQu"
+"dHZNZWRpYUNvZGVjKTsKICAgICAgICB0dlBsYXkgPSBmaW5kVmlld0J5SWQoUi5pZC50dlBsYXkp"
+"OwogICAgICAgIHR2UmVuZGVyID0gZmluZFZpZXdCeUlkKFIuaWQudHZSZW5kZXJUeXBlKTsKICAg"
+"ICAgICB0dlNjYWxlID0gZmluZFZpZXdCeUlkKFIuaWQudHZTY2FsZVR5cGUpOwogICAgICAgIGxs"
+"QXBpID0gZmluZFZpZXdCeUlkKFIuaWQubGxBcGkpOwogICAgICAgIGxsQXBpSGlzdG9yeSA9IGZp"
+"bmRWaWV3QnlJZChSLmlkLmxsQXBpSGlzdG9yeSk7CiAgICAgICAgbGxBcGlMaW5lID0gZmluZFZp"
+"ZXdCeUlkKFIuaWQubGxBcGlMaW5lKTsKICAgICAgICB0dkFwaSA9IGZpbmRWaWV3QnlJZChSLmlk"
+"LnR2QXBpKTsKICAgICAgICB0dkFwaUxpbmUgPSBmaW5kVmlld0J5SWQoUi5pZC50dkFwaUxpbmUp"
+"OwogICAgICAgIHR2SG9tZUFwaSA9IGZpbmRWaWV3QnlJZChSLmlkLnR2SG9tZUFwaSk7CiAgICAg"
+"ICAgdHZEbnMgPSBmaW5kVmlld0J5SWQoUi5pZC50dkRucyk7CiAgICAgICAgdHZIb21lUmVjID0g"
+"ZmluZFZpZXdCeUlkKFIuaWQudHZIb21lUmVjKTsKICAgICAgICB0dkhpc3RvcnlOdW0gPSBmaW5k"
+"Vmlld0J5SWQoUi5pZC50dkhpc3RvcnlOdW0pOwogICAgICAgIHR2SGlzdG9yeU1lcmdlID0gZmlu"
+"ZFZpZXdCeUlkKFIuaWQudHZIaXN0b3J5TWVyZ2UpOwogICAgICAgIHR2U2VhcmNoVmlldyA9IGZp"
+"bmRWaWV3QnlJZChSLmlkLnR2U2VhcmNoVmlldyk7CiAgICAgICAgdHZJamtDYWNoZVBsYXkgPSBm"
+"aW5kVmlld0J5SWQoUi5pZC50dklqa0NhY2hlUGxheSk7CiAgICAgICAgdHZNZWRpYUNvZGVjLnNl"
+"dFRleHQoSGF3ay5nZXQoSGF3a0NvbmZpZy5JSktfQ09ERUMsICLnoazop6PnoIEiKSk7CiAgICAg"
+"ICAgdHZEZWJ1Z09wZW4uc2V0VGV4dChIYXdrLmdldChIYXdrQ29uZmlnLkRFQlVHX09QRU4sIGZh"
+"bHNlKSA/ICLlt7LmiZPlvIAiIDogIuW3suWFs+mXrSIpOwogICAgICAgIHR2UGFyc2VXZWJWaWV3"
+"LnNldFRleHQoSGF3ay5nZXQoSGF3a0NvbmZpZy5QQVJTRV9XRUJWSUVXLCB0cnVlKSA/ICLns7vn"
+"u5/oh6rluKYiIDogIlhXYWxrVmlldyIpOwogICAgICAgIHR2QXBpLnNldFRleHQoSGF3ay5nZXQo"
+"SGF3a0NvbmZpZy5BUElfVVJMLCAiIikpOwogICAgICAgIHJlZnJlc2hBcGlMaW5lVGV4dCgpOwoK"
+"ICAgICAgICB0dkRucy5zZXRUZXh0KE9rR29IZWxwZXIuZG5zSHR0cHNMaXN0LmdldChIYXdrLmdl"
+"dChIYXdrQ29uZmlnLkRPSF9VUkwsIDApKSk7CiAgICAgICAgdHZIb21lUmVjLnNldFRleHQoZ2V0"
+"SG9tZVJlY05hbWUoSGF3ay5nZXQoSGF3a0NvbmZpZy5IT01FX1JFQywgSGF3a0NvbmZpZy5ERUZB"
+"VUxUX0hPTUVfUkVDKSkpOwogICAgICAgIHR2SGlzdG9yeU51bS5zZXRUZXh0KEhpc3RvcnlIZWxw"
+"ZXIuZ2V0SGlzdG9yeU51bU5hbWUoSGF3ay5nZXQoSGF3a0NvbmZpZy5ISVNUT1JZX05VTSwgMCkp"
+"KTsKICAgICAgICB0dkhpc3RvcnlNZXJnZS5zZXRUZXh0KEhhd2suZ2V0KEhhd2tDb25maWcuSElT"
+"VE9SWV9NRVJHRSwgZmFsc2UpID8gIuW8gOWQryIgOiAi5YWz6ZetIik7CiAgICAgICAgdHZTZWFy"
+"Y2hWaWV3LnNldFRleHQoZ2V0U2VhcmNoVmlldyhIYXdrLmdldChIYXdrQ29uZmlnLlNFQVJDSF9W"
+"SUVXLCAwKSkpOwogICAgICAgIHR2SG9tZUFwaS5zZXRUZXh0KEFwaUNvbmZpZy5nZXQoKS5nZXRI"
+"b21lU291cmNlQmVhbigpLmdldE5hbWUoKSk7CiAgICAgICAgdHZTY2FsZS5zZXRUZXh0KFBsYXll"
+"ckhlbHBlci5nZXRTY2FsZU5hbWUoSGF3ay5nZXQoSGF3a0NvbmZpZy5QTEFZX1NDQUxFLCAwKSkp"
+"OwogICAgICAgIHR2UGxheS5zZXRUZXh0KFBsYXllckhlbHBlci5nZXRQbGF5ZXJOYW1lKEhhd2su"
+"Z2V0KEhhd2tDb25maWcuUExBWV9UWVBFLCAyKSkpOwogICAgICAgIHR2UmVuZGVyLnNldFRleHQo"
+"UGxheWVySGVscGVyLmdldFJlbmRlck5hbWUoSGF3ay5nZXQoSGF3a0NvbmZpZy5QTEFZX1JFTkRF"
+"UiwgMCkpKTsKICAgICAgICB0dklqa0NhY2hlUGxheS5zZXRUZXh0KEhhd2suZ2V0KEhhd2tDb25m"
+"aWcuSUpLX0NBQ0hFX1BMQVksIGZhbHNlKSA/ICLlvIDlkK8iIDogIuWFs+mXrSIpOwogICAgICAg"
+"IHR2SG9tZURlZmF1bHRTaG93ID0gZmluZFZpZXdCeUlkKFIuaWQudHZIb21lVGV4dCk7CiAgICAg"
+"ICAgdHZIb21lRGVmYXVsdFNob3cuc2V0VGV4dChIYXdrLmdldChIYXdrQ29uZmlnLkRFRkFVTFRf"
+"TE9BRF9MSVZFLCBmYWxzZSkgPyAi55u05pKtIiA6ICLngrnmkq0iKTsKICAgICAgICBmaW5kVmll"
+"d0J5SWQoUi5pZC5sbERlYnVnKS5zZXRPbkNsaWNrTGlzdGVuZXIobmV3IFZpZXcuT25DbGlja0xp"
+"c3RlbmVyKCkgewogICAgICAgICAgICBAT3ZlcnJpZGUKICAgICAgICAgICAgcHVibGljIHZvaWQg"
+"b25DbGljayhWaWV3IHYpIHsKICAgICAgICAgICAgICAgIEZhc3RDbGlja0NoZWNrVXRpbC5jaGVj"
+"ayh2KTsKICAgICAgICAgICAgICAgIEhhd2sucHV0KEhhd2tDb25maWcuREVCVUdfT1BFTiwgIUhh"
+"d2suZ2V0KEhhd2tDb25maWcuREVCVUdfT1BFTiwgZmFsc2UpKTsKICAgICAgICAgICAgICAgIHR2"
+"RGVidWdPcGVuLnNldFRleHQoSGF3ay5nZXQoSGF3a0NvbmZpZy5ERUJVR19PUEVOLCBmYWxzZSkg"
+"PyAi5bey5omT5byAIiA6ICLlt7LlhbPpl60iKTsKICAgICAgICAgICAgfQogICAgICAgIH0pOwog"
+"ICAgICAgIGZpbmRWaWV3QnlJZChSLmlkLmxsUGFyc2VXZWJWZXcpLnNldE9uQ2xpY2tMaXN0ZW5l"
+"cihuZXcgVmlldy5PbkNsaWNrTGlzdGVuZXIoKSB7CiAgICAgICAgICAgIEBPdmVycmlkZQogICAg"
+"ICAgICAgICBwdWJsaWMgdm9pZCBvbkNsaWNrKFZpZXcgdikgewogICAgICAgICAgICAgICAgRmFz"
+"dENsaWNrQ2hlY2tVdGlsLmNoZWNrKHYpOwogICAgICAgICAgICAgICAgYm9vbGVhbiB1c2VTeXN0"
+"ZW0gPSAhSGF3ay5nZXQoSGF3a0NvbmZpZy5QQVJTRV9XRUJWSUVXLCB0cnVlKTsKICAgICAgICAg"
+"ICAgICAgIEhhd2sucHV0KEhhd2tDb25maWcuUEFSU0VfV0VCVklFVywgdXNlU3lzdGVtKTsKICAg"
+"ICAgICAgICAgICAgIHR2UGFyc2VXZWJWaWV3LnNldFRleHQoSGF3ay5nZXQoSGF3a0NvbmZpZy5Q"
+"QVJTRV9XRUJWSUVXLCB0cnVlKSA/ICLns7vnu5/oh6rluKYiIDogIlhXYWxrVmlldyIpOwogICAg"
+"ICAgICAgICAgICAgaWYgKCF1c2VTeXN0ZW0pIHsKICAgICAgICAgICAgICAgICAgICBUb2FzdC5t"
+"YWtlVGV4dChtQ29udGV4dCwgIuazqOaEjzogWFdhbGtWaWV35Y+q6YCC55So5LqO6YOo5YiG5L2O"
+"QW5kcm9pZOeJiOacrO+8jEFuZHJvaWQ1LjDku6XkuIrmjqjojZDkvb/nlKjns7vnu5/oh6rluKYi"
+"LCBUb2FzdC5MRU5HVEhfTE9ORykuc2hvdygpOwogICAgICAgICAgICAgICAgICAgIFhXYWxrSW5p"
+"dERpYWxvZyBkaWFsb2cgPSBuZXcgWFdhbGtJbml0RGlhbG9nKG1Db250ZXh0KTsKICAgICAgICAg"
+"ICAgICAgICAgICBkaWFsb2cuc2V0T25MaXN0ZW5lcihuZXcgWFdhbGtJbml0RGlhbG9nLk9uTGlz"
+"dGVuZXIoKSB7CiAgICAgICAgICAgICAgICAgICAgICAgIEBPdmVycmlkZQogICAgICAgICAgICAg"
+"ICAgICAgICAgICBwdWJsaWMgdm9pZCBvbmNoYW5nZSgpIHsKICAgICAgICAgICAgICAgICAgICAg"
+"ICAgfQogICAgICAgICAgICAgICAgICAgIH0pOwogICAgICAgICAgICAgICAgICAgIGRpYWxvZy5z"
+"aG93KCk7CiAgICAgICAgICAgICAgICB9CiAgICAgICAgICAgIH0KICAgICAgICB9KTsKICAgICAg"
+"ICBmaW5kVmlld0J5SWQoUi5pZC5sbEJhY2t1cCkuc2V0T25DbGlja0xpc3RlbmVyKG5ldyBWaWV3"
+"Lk9uQ2xpY2tMaXN0ZW5lcigpIHsKICAgICAgICAgICAgQE92ZXJyaWRlCiAgICAgICAgICAgIHB1"
+"YmxpYyB2b2lkIG9uQ2xpY2soVmlldyB2KSB7CiAgICAgICAgICAgICAgICBGYXN0Q2xpY2tDaGVj"
+"a1V0aWwuY2hlY2sodik7CiAgICAgICAgICAgICAgICBCYWNrdXBEaWFsb2cgZGlhbG9nID0gbmV3"
+"IEJhY2t1cERpYWxvZyhtQWN0aXZpdHkpOwogICAgICAgICAgICAgICAgZGlhbG9nLnNob3coKTsK"
+"ICAgICAgICAgICAgfQogICAgICAgIH0pOwogICAgICAgIGZpbmRWaWV3QnlJZChSLmlkLmxsQWJv"
+"dXQpLnNldE9uQ2xpY2tMaXN0ZW5lcihuZXcgVmlldy5PbkNsaWNrTGlzdGVuZXIoKSB7CiAgICAg"
+"ICAgICAgIEBPdmVycmlkZQogICAgICAgICAgICBwdWJsaWMgdm9pZCBvbkNsaWNrKFZpZXcgdikg"
+"ewogICAgICAgICAgICAgICAgRmFzdENsaWNrQ2hlY2tVdGlsLmNoZWNrKHYpOwogICAgICAgICAg"
+"ICAgICAgQWJvdXREaWFsb2cgZGlhbG9nID0gbmV3IEFib3V0RGlhbG9nKG1BY3Rpdml0eSk7CiAg"
+"ICAgICAgICAgICAgICBkaWFsb2cuc2hvdygpOwogICAgICAgICAgICB9CiAgICAgICAgfSk7CiAg"
+"ICAgICAgZmluZFZpZXdCeUlkKFIuaWQubGxXcCkuc2V0T25DbGlja0xpc3RlbmVyKG5ldyBWaWV3"
+"Lk9uQ2xpY2tMaXN0ZW5lcigpIHsKICAgICAgICAgICAgQE92ZXJyaWRlCiAgICAgICAgICAgIHB1"
+"YmxpYyB2b2lkIG9uQ2xpY2soVmlldyB2KSB7CiAgICAgICAgICAgICAgICBGYXN0Q2xpY2tDaGVj"
+"a1V0aWwuY2hlY2sodik7CiAgICAgICAgICAgICAgICBpZiAoIUFwaUNvbmZpZy5nZXQoKS53YWxs"
+"cGFwZXIuaXNFbXB0eSgpKQogICAgICAgICAgICAgICAgICAgIE9rR28uPEZpbGU+Z2V0KEFwaUNv"
+"bmZpZy5nZXQoKS53YWxscGFwZXIpLmV4ZWN1dGUobmV3IEZpbGVDYWxsYmFjayhyZXF1aXJlQWN0"
+"aXZpdHkoKS5nZXRGaWxlc0RpcigpLmdldEFic29sdXRlUGF0aCgpLCAid3AiKSB7CiAgICAgICAg"
+"ICAgICAgICAgICAgICAgIEBPdmVycmlkZQogICAgICAgICAgICAgICAgICAgICAgICBwdWJsaWMg"
+"dm9pZCBvblN1Y2Nlc3MoUmVzcG9uc2U8RmlsZT4gcmVzcG9uc2UpIHsKICAgICAgICAgICAgICAg"
+"ICAgICAgICAgICAgICgoQmFzZUFjdGl2aXR5KSByZXF1aXJlQWN0aXZpdHkoKSkuY2hhbmdlV2Fs"
+"bHBhcGVyKHRydWUpOwogICAgICAgICAgICAgICAgICAgICAgICB9CgogICAgICAgICAgICAgICAg"
+"ICAgICAgICBAT3ZlcnJpZGUKICAgICAgICAgICAgICAgICAgICAgICAgcHVibGljIHZvaWQgb25F"
+"cnJvcihSZXNwb25zZTxGaWxlPiByZXNwb25zZSkgewogICAgICAgICAgICAgICAgICAgICAgICAg"
+"ICAgc3VwZXIub25FcnJvcihyZXNwb25zZSk7CiAgICAgICAgICAgICAgICAgICAgICAgIH0KCiAg"
+"ICAgICAgICAgICAgICAgICAgICAgIEBPdmVycmlkZQogICAgICAgICAgICAgICAgICAgICAgICBw"
+"dWJsaWMgdm9pZCBkb3dubG9hZFByb2dyZXNzKFByb2dyZXNzIHByb2dyZXNzKSB7CiAgICAgICAg"
+"ICAgICAgICAgICAgICAgICAgICBzdXBlci5kb3dubG9hZFByb2dyZXNzKHByb2dyZXNzKTsKICAg"
+"ICAgICAgICAgICAgICAgICAgICAgfQogICAgICAgICAgICAgICAgICAgIH0pOwogICAgICAgICAg"
+"ICB9CiAgICAgICAgfSk7CiAgICAgICAgZmluZFZpZXdCeUlkKFIuaWQubGxXcFJlY292ZXJ5KS5z"
+"ZXRPbkNsaWNrTGlzdGVuZXIobmV3IFZpZXcuT25DbGlja0xpc3RlbmVyKCkgewogICAgICAgICAg"
+"ICBAT3ZlcnJpZGUKICAgICAgICAgICAgcHVibGljIHZvaWQgb25DbGljayhWaWV3IHYpIHsKICAg"
+"ICAgICAgICAgICAgIEZhc3RDbGlja0NoZWNrVXRpbC5jaGVjayh2KTsKICAgICAgICAgICAgICAg"
+"IEZpbGUgd3AgPSBuZXcgRmlsZShyZXF1aXJlQWN0aXZpdHkoKS5nZXRGaWxlc0RpcigpLmdldEFi"
+"c29sdXRlUGF0aCgpICsgIi93cCIpOwogICAgICAgICAgICAgICAgaWYgKHdwLmV4aXN0cygpKQog"
+"ICAgICAgICAgICAgICAgICAgIHdwLmRlbGV0ZSgpOwogICAgICAgICAgICAgICAgKChCYXNlQWN0"
+"aXZpdHkpIHJlcXVpcmVBY3Rpdml0eSgpKS5jaGFuZ2VXYWxscGFwZXIodHJ1ZSk7CiAgICAgICAg"
+"ICAgIH0KICAgICAgICB9KTsKICAgICAgICBmaW5kVmlld0J5SWQoUi5pZC5sbEhvbWVBcGkpLnNl"
+"dE9uQ2xpY2tMaXN0ZW5lcihuZXcgVmlldy5PbkNsaWNrTGlzdGVuZXIoKSB7CiAgICAgICAgICAg"
+"IEBPdmVycmlkZQogICAgICAgICAgICBwdWJsaWMgdm9pZCBvbkNsaWNrKFZpZXcgdikgewogICAg"
+"ICAgICAgICAgICAgRmFzdENsaWNrQ2hlY2tVdGlsLmNoZWNrKHYpOwogICAgICAgICAgICAgICAg"
+"TGlzdDxTb3VyY2VCZWFuPiBzaXRlcyA9IEFwaUNvbmZpZy5nZXQoKS5nZXRTd2l0Y2hTb3VyY2VC"
+"ZWFuTGlzdCgpOwogICAgICAgICAgICAgICAgaWYgKHNpdGVzLnNpemUoKSA+IDApIHsKICAgICAg"
+"ICAgICAgICAgICAgICBTZWxlY3REaWFsb2c8U291cmNlQmVhbj4gZGlhbG9nID0gbmV3IFNlbGVj"
+"dERpYWxvZzw+KG1BY3Rpdml0eSk7CiAgICAgICAgICAgICAgICAgICAgZGlhbG9nLnNldFRpcCgi"
+"6K+36YCJ5oup6aaW6aG15pWw5o2u5rqQIik7CiAgICAgICAgICAgICAgICAgICAgaW50IHNlbGVj"
+"dCA9IHNpdGVzLmluZGV4T2YoQXBpQ29uZmlnLmdldCgpLmdldEhvbWVTb3VyY2VCZWFuKCkpOwog"
+"ICAgICAgICAgICAgICAgICAgIGlmIChzZWxlY3Q8MCkgc2VsZWN0ID0gMDsKICAgICAgICAgICAg"
+"ICAgICAgICBkaWFsb2cuc2V0QWRhcHRlcihuZXcgU2VsZWN0RGlhbG9nQWRhcHRlci5TZWxlY3RE"
+"aWFsb2dJbnRlcmZhY2U8U291cmNlQmVhbj4oKSB7CiAgICAgICAgICAgICAgICAgICAgICAgIEBP"
+"dmVycmlkZQogICAgICAgICAgICAgICAgICAgICAgICBwdWJsaWMgdm9pZCBjbGljayhTb3VyY2VC"
+"ZWFuIHZhbHVlLCBpbnQgcG9zKSB7CiAgICAgICAgICAgICAgICAgICAgICAgICAgICBkaWFsb2cu"
+"ZGlzbWlzcygpOwogICAgICAgICAgICAgICAgICAgICAgICAgICAgQXBpQ29uZmlnLmdldCgpLnNl"
+"dFNvdXJjZUJlYW4odmFsdWUpOwogICAgICAgICAgICAgICAgICAgICAgICAgICAgdHZIb21lQXBp"
+"LnNldFRleHQoQXBpQ29uZmlnLmdldCgpLmdldEhvbWVTb3VyY2VCZWFuKCkuZ2V0TmFtZSgpKTsK"
+"ICAgICAgICAgICAgICAgICAgICAgICAgICAgIEV2ZW50QnVzLmdldERlZmF1bHQoKS5wb3N0KG5l"
+"dyBSZWZyZXNoRXZlbnQoUmVmcmVzaEV2ZW50LlRZUEVfSE9NRV9TT1VSQ0VfQ0hBTkdFKSk7CiAg"
+"ICAgICAgICAgICAgICAgICAgICAgIH0KCiAgICAgICAgICAgICAgICAgICAgICAgIEBPdmVycmlk"
+"ZQogICAgICAgICAgICAgICAgICAgICAgICBwdWJsaWMgU3RyaW5nIGdldERpc3BsYXkoU291cmNl"
+"QmVhbiB2YWwpIHsKICAgICAgICAgICAgICAgICAgICAgICAgICAgIHJldHVybiB2YWwuZ2V0TmFt"
+"ZSgpOwogICAgICAgICAgICAgICAgICAgICAgICB9CiAgICAgICAgICAgICAgICAgICAgfSwgbmV3"
+"IERpZmZVdGlsLkl0ZW1DYWxsYmFjazxTb3VyY2VCZWFuPigpIHsKICAgICAgICAgICAgICAgICAg"
+"ICAgICAgQE92ZXJyaWRlCiAgICAgICAgICAgICAgICAgICAgICAgIHB1YmxpYyBib29sZWFuIGFy"
+"ZUl0ZW1zVGhlU2FtZShATm9uTnVsbCBATm90TnVsbCBTb3VyY2VCZWFuIG9sZEl0ZW0sIEBOb25O"
+"dWxsIEBOb3ROdWxsIFNvdXJjZUJlYW4gbmV3SXRlbSkgewogICAgICAgICAgICAgICAgICAgICAg"
+"ICAgICAgcmV0dXJuIG9sZEl0ZW0gPT0gbmV3SXRlbTsKICAgICAgICAgICAgICAgICAgICAgICAg"
+"fQoKICAgICAgICAgICAgICAgICAgICAgICAgQE92ZXJyaWRlCiAgICAgICAgICAgICAgICAgICAg"
+"ICAgIHB1YmxpYyBib29sZWFuIGFyZUNvbnRlbnRzVGhlU2FtZShATm9uTnVsbCBATm90TnVsbCBT"
+"b3VyY2VCZWFuIG9sZEl0ZW0sIEBOb25OdWxsIEBOb3ROdWxsIFNvdXJjZUJlYW4gbmV3SXRlbSkg"
+"ewogICAgICAgICAgICAgICAgICAgICAgICAgICAgcmV0dXJuIG9sZEl0ZW0uZ2V0S2V5KCkuZXF1"
+"YWxzKG5ld0l0ZW0uZ2V0S2V5KCkpOwogICAgICAgICAgICAgICAgICAgICAgICB9CiAgICAgICAg"
+"ICAgICAgICAgICAgfSwgc2l0ZXMsIHNlbGVjdCk7CiAgICAgICAgICAgICAgICAgICAgZGlhbG9n"
+"LnNob3coKTsKICAgICAgICAgICAgICAgIH0KICAgICAgICAgICAgfQogICAgICAgIH0pOwogICAg"
+"ICAgIGZpbmRWaWV3QnlJZChSLmlkLmxsRG5zKS5zZXRPbkNsaWNrTGlzdGVuZXIobmV3IFZpZXcu"
+"T25DbGlja0xpc3RlbmVyKCkgewogICAgICAgICAgICBAT3ZlcnJpZGUKICAgICAgICAgICAgcHVi"
+"bGljIHZvaWQgb25DbGljayhWaWV3IHYpIHsKICAgICAgICAgICAgICAgIEZhc3RDbGlja0NoZWNr"
+"VXRpbC5jaGVjayh2KTsKICAgICAgICAgICAgICAgIGludCBkb2hVcmwgPSBIYXdrLmdldChIYXdr"
+"Q29uZmlnLkRPSF9VUkwsIDApOwoKICAgICAgICAgICAgICAgIFNlbGVjdERpYWxvZzxTdHJpbmc+"
+"IGRpYWxvZyA9IG5ldyBTZWxlY3REaWFsb2c8PihtQWN0aXZpdHkpOwogICAgICAgICAgICAgICAg"
+"ZGlhbG9nLnNldFRpcCgi6K+36YCJ5oup5a6J5YWoRE5TIik7CiAgICAgICAgICAgICAgICBkaWFs"
+"b2cuc2V0QWRhcHRlcihuZXcgU2VsZWN0RGlhbG9nQWRhcHRlci5TZWxlY3REaWFsb2dJbnRlcmZh"
+"Y2U8U3RyaW5nPigpIHsKICAgICAgICAgICAgICAgICAgICBAT3ZlcnJpZGUKICAgICAgICAgICAg"
+"ICAgICAgICBwdWJsaWMgdm9pZCBjbGljayhTdHJpbmcgdmFsdWUsIGludCBwb3MpIHsKICAgICAg"
+"ICAgICAgICAgICAgICAgICAgdHZEbnMuc2V0VGV4dChPa0dvSGVscGVyLmRuc0h0dHBzTGlzdC5n"
+"ZXQocG9zKSk7CiAgICAgICAgICAgICAgICAgICAgICAgIEhhd2sucHV0KEhhd2tDb25maWcuRE9I"
+"X1VSTCwgcG9zKTsKLy8gICAgICAgICAgICAgICAgICAgICAgICBTdHJpbmcgdXJsID0gT2tHb0hl"
+"bHBlci5nZXREb2hVcmwocG9zKTsKLy8gICAgICAgICAgICAgICAgICAgICAgICBPa0dvSGVscGVy"
+"LmRuc092ZXJIdHRwcy5zZXRVcmwodXJsLmlzRW1wdHkoKSA/IG51bGwgOiBIdHRwVXJsLmdldCh1"
+"cmwpKTsKICAgICAgICAgICAgICAgICAgICAgICAgT2tHb0hlbHBlci5yZWxvYWREbnMoKTsKICAg"
+"ICAgICAgICAgICAgICAgICAgICAgSWprTWVkaWFQbGF5ZXIudG9nZ2xlRG90UG9ydChwb3MgPiAw"
+"KTsKICAgICAgICAgICAgICAgICAgICB9CgogICAgICAgICAgICAgICAgICAgIEBPdmVycmlkZQog"
+"ICAgICAgICAgICAgICAgICAgIHB1YmxpYyBTdHJpbmcgZ2V0RGlzcGxheShTdHJpbmcgdmFsKSB7"
+"CiAgICAgICAgICAgICAgICAgICAgICAgIHJldHVybiB2YWw7CiAgICAgICAgICAgICAgICAgICAg"
+"fQogICAgICAgICAgICAgICAgfSwgbmV3IERpZmZVdGlsLkl0ZW1DYWxsYmFjazxTdHJpbmc+KCkg"
+"ewogICAgICAgICAgICAgICAgICAgIEBPdmVycmlkZQogICAgICAgICAgICAgICAgICAgIHB1Ymxp"
+"YyBib29sZWFuIGFyZUl0ZW1zVGhlU2FtZShATm9uTnVsbCBATm90TnVsbCBTdHJpbmcgb2xkSXRl"
+"bSwgQE5vbk51bGwgQE5vdE51bGwgU3RyaW5nIG5ld0l0ZW0pIHsKICAgICAgICAgICAgICAgICAg"
+"ICAgICAgcmV0dXJuIG9sZEl0ZW0uZXF1YWxzKG5ld0l0ZW0pOwogICAgICAgICAgICAgICAgICAg"
+"IH0KCiAgICAgICAgICAgICAgICAgICAgQE92ZXJyaWRlCiAgICAgICAgICAgICAgICAgICAgcHVi"
+"bGljIGJvb2xlYW4gYXJlQ29udGVudHNUaGVTYW1lKEBOb25OdWxsIEBOb3ROdWxsIFN0cmluZyBv"
+"bGRJdGVtLCBATm9uTnVsbCBATm90TnVsbCBTdHJpbmcgbmV3SXRlbSkgewogICAgICAgICAgICAg"
+"ICAgICAgICAgICByZXR1cm4gb2xkSXRlbS5lcXVhbHMobmV3SXRlbSk7CiAgICAgICAgICAgICAg"
+"ICAgICAgfQogICAgICAgICAgICAgICAgfSwgT2tHb0hlbHBlci5kbnNIdHRwc0xpc3QsIGRvaFVy"
+"bCk7CiAgICAgICAgICAgICAgICBkaWFsb2cuc2hvdygpOwogICAgICAgICAgICB9CiAgICAgICAg"
+"fSk7CiAgICAgICAgZmluZFZpZXdCeUlkKFIuaWQubGxBcGkpLnNldE9uQ2xpY2tMaXN0ZW5lcihu"
+"ZXcgVmlldy5PbkNsaWNrTGlzdGVuZXIoKSB7CiAgICAgICAgICAgIEBPdmVycmlkZQogICAgICAg"
+"ICAgICBwdWJsaWMgdm9pZCBvbkNsaWNrKFZpZXcgdikgewogICAgICAgICAgICAgICAgRmFzdENs"
+"aWNrQ2hlY2tVdGlsLmNoZWNrKHYpOwogICAgICAgICAgICAgICAgYXBpRGlhbG9nID0gbmV3IEFw"
+"aURpYWxvZyhtQWN0aXZpdHkpOwogICAgICAgICAgICAgICAgQXBpRGlhbG9nIGRpYWxvZyA9IGFw"
+"aURpYWxvZzsKICAgICAgICAgICAgICAgIEV2ZW50QnVzLmdldERlZmF1bHQoKS5yZWdpc3Rlcihk"
+"aWFsb2cpOwogICAgICAgICAgICAgICAgZGlhbG9nLnNldE9uTGlzdGVuZXIobmV3IEFwaURpYWxv"
+"Zy5Pbkxpc3RlbmVyKCkgewogICAgICAgICAgICAgICAgICAgIEBPdmVycmlkZQogICAgICAgICAg"
+"ICAgICAgICAgIHB1YmxpYyB2b2lkIG9uY2hhbmdlKFN0cmluZyBhcGkpIHsKICAgICAgICAgICAg"
+"ICAgICAgICAgICAgU3RyaW5nIG9sZEFwaSA9IEhhd2suZ2V0KEhhd2tDb25maWcuQVBJX1VSTCwg"
+"IiIpOwogICAgICAgICAgICAgICAgICAgICAgICBIYXdrLnB1dChIYXdrQ29uZmlnLkFQSV9VUkws"
+"IGFwaSk7CiAgICAgICAgICAgICAgICAgICAgICAgIGlmICghSGlzdG9yeUhlbHBlci5pc0FwaUxp"
+"bmVIaXN0b3J5KGFwaSkpIHsKICAgICAgICAgICAgICAgICAgICAgICAgICAgIEhpc3RvcnlIZWxw"
+"ZXIuY2xlYXJBcGlMaW5lTGlzdCgpOwogICAgICAgICAgICAgICAgICAgICAgICB9CiAgICAgICAg"
+"ICAgICAgICAgICAgICAgIHR2QXBpLnNldFRleHQoYXBpKTsKICAgICAgICAgICAgICAgICAgICAg"
+"ICAgcmVmcmVzaEFwaUxpbmVUZXh0KCk7CiAgICAgICAgICAgICAgICAgICAgICAgIGlmICghb2xk"
+"QXBpLmVxdWFscyhhcGkpKSB7CiAgICAgICAgICAgICAgICAgICAgICAgICAgICByZXN0YXJ0QXBw"
+"QWZ0ZXJDb25maWdDaGFuZ2VkKCk7CiAgICAgICAgICAgICAgICAgICAgICAgIH0KICAgICAgICAg"
+"ICAgICAgICAgICB9CgogICAgICAgICAgICAgICAgICAgIEBPdmVycmlkZQogICAgICAgICAgICAg"
+"ICAgICAgIHB1YmxpYyB2b2lkIG9uTG9jYWxDb25maWcoYm9vbGVhbiBsaXZlKSB7CiAgICAgICAg"
+"ICAgICAgICAgICAgICAgIG9wZW5Mb2NhbENvbmZpZyhsaXZlKTsKICAgICAgICAgICAgICAgICAg"
+"ICB9CiAgICAgICAgICAgICAgICB9KTsKICAgICAgICAgICAgICAgIGRpYWxvZy5zZXRPbkRpc21p"
+"c3NMaXN0ZW5lcihuZXcgRGlhbG9nSW50ZXJmYWNlLk9uRGlzbWlzc0xpc3RlbmVyKCkgewogICAg"
+"ICAgICAgICAgICAgICAgIEBPdmVycmlkZQogICAgICAgICAgICAgICAgICAgIHB1YmxpYyB2b2lk"
+"IG9uRGlzbWlzcyhEaWFsb2dJbnRlcmZhY2UgZGlhbG9nKSB7CiAgICAgICAgICAgICAgICAgICAg"
+"ICAgICgoQmFzZUFjdGl2aXR5KSBtQWN0aXZpdHkpLmhpZGVTeXNCYXIoKTsKICAgICAgICAgICAg"
+"ICAgICAgICAgICAgRXZlbnRCdXMuZ2V0RGVmYXVsdCgpLnVucmVnaXN0ZXIoZGlhbG9nKTsKICAg"
+"ICAgICAgICAgICAgICAgICAgICAgYXBpRGlhbG9nID0gbnVsbDsKICAgICAgICAgICAgICAgICAg"
+"ICB9CiAgICAgICAgICAgICAgICB9KTsKICAgICAgICAgICAgICAgIGRpYWxvZy5zaG93KCk7CiAg"
+"ICAgICAgICAgIH0KICAgICAgICB9KTsKCiAgICAgICAgZmluZFZpZXdCeUlkKFIuaWQubGxBcGlI"
+"aXN0b3J5KS5zZXRPbkNsaWNrTGlzdGVuZXIobmV3IFZpZXcuT25DbGlja0xpc3RlbmVyKCkgewog"
+"ICAgICAgICAgICBAT3ZlcnJpZGUKICAgICAgICAgICAgcHVibGljIHZvaWQgb25DbGljayhWaWV3"
+"IHYpIHsKICAgICAgICAgICAgICAgIEFycmF5TGlzdDxTdHJpbmc+IGhpc3RvcnkgPSBIYXdrLmdl"
+"dChIYXdrQ29uZmlnLkFQSV9ISVNUT1JZLCBuZXcgQXJyYXlMaXN0PFN0cmluZz4oKSk7CiAgICAg"
+"ICAgICAgICAgICBpZiAoaGlzdG9yeS5pc0VtcHR5KCkpCiAgICAgICAgICAgICAgICAgICAgcmV0"
+"dXJuOwogICAgICAgICAgICAgICAgU3RyaW5nIGN1cnJlbnQgPSBIYXdrLmdldChIYXdrQ29uZmln"
+"LkFQSV9VUkwsICIiKTsKICAgICAgICAgICAgICAgIGludCBpZHggPSAwOwogICAgICAgICAgICAg"
+"ICAgaWYgKGhpc3RvcnkuY29udGFpbnMoY3VycmVudCkpCiAgICAgICAgICAgICAgICAgICAgaWR4"
+"ID0gaGlzdG9yeS5pbmRleE9mKGN1cnJlbnQpOwogICAgICAgICAgICAgICAgQXBpSGlzdG9yeURp"
+"YWxvZyBkaWFsb2cgPSBuZXcgQXBpSGlzdG9yeURpYWxvZyhtQWN0aXZpdHkpOwogICAgICAgICAg"
+"ICAgICAgZGlhbG9nLnNldFRpcCgi5Y6G5Y+y6YWN572u5YiX6KGoIik7CiAgICAgICAgICAgICAg"
+"ICBkaWFsb2cuc2V0QWRhcHRlcihuZXcgQXBpSGlzdG9yeURpYWxvZ0FkYXB0ZXIuU2VsZWN0RGlh"
+"bG9nSW50ZXJmYWNlKCkgewogICAgICAgICAgICAgICAgICAgIEBPdmVycmlkZQogICAgICAgICAg"
+"ICAgICAgICAgIHB1YmxpYyB2b2lkIGNsaWNrKFN0cmluZyB2YWx1ZSkgewogICAgICAgICAgICAg"
+"ICAgICAgICAgICBTdHJpbmcgb2xkQXBpID0gSGF3ay5nZXQoSGF3a0NvbmZpZy5BUElfVVJMLCAi"
+"Iik7CiAgICAgICAgICAgICAgICAgICAgICAgIGlmICghSGlzdG9yeUhlbHBlci5pc0FwaUxpbmVI"
+"aXN0b3J5KHZhbHVlKSkgewogICAgICAgICAgICAgICAgICAgICAgICAgICAgSGlzdG9yeUhlbHBl"
+"ci5jbGVhckFwaUxpbmVMaXN0KCk7CiAgICAgICAgICAgICAgICAgICAgICAgIH0KICAgICAgICAg"
+"ICAgICAgICAgICAgICAgSGF3ay5wdXQoSGF3a0NvbmZpZy5BUElfVVJMLCB2YWx1ZSk7CiAgICAg"
+"ICAgICAgICAgICAgICAgICAgIEhhd2sucHV0KEhhd2tDb25maWcuTElWRV9BUElfVVJMLCB2YWx1"
+"ZSk7CiAgICAgICAgICAgICAgICAgICAgICAgIEhpc3RvcnlIZWxwZXIuc2V0TGl2ZUFwaUhpc3Rv"
+"cnkodmFsdWUpOwogICAgICAgICAgICAgICAgICAgICAgICB0dkFwaS5zZXRUZXh0KHZhbHVlKTsK"
+"ICAgICAgICAgICAgICAgICAgICAgICAgcmVmcmVzaEFwaUxpbmVUZXh0KCk7CiAgICAgICAgICAg"
+"ICAgICAgICAgICAgIGRpYWxvZy5kaXNtaXNzKCk7CiAgICAgICAgICAgICAgICAgICAgICAgIGlm"
+"ICghb2xkQXBpLmVxdWFscyh2YWx1ZSkpIHsKICAgICAgICAgICAgICAgICAgICAgICAgICAgIHJl"
+"c3RhcnRBcHBBZnRlckNvbmZpZ0NoYW5nZWQoKTsKICAgICAgICAgICAgICAgICAgICAgICAgfQog"
+"ICAgICAgICAgICAgICAgICAgIH0KCiAgICAgICAgICAgICAgICAgICAgQE92ZXJyaWRlCiAgICAg"
+"ICAgICAgICAgICAgICAgcHVibGljIHZvaWQgZGVsKFN0cmluZyB2YWx1ZSwgQXJyYXlMaXN0PFN0"
+"cmluZz4gZGF0YSkgewogICAgICAgICAgICAgICAgICAgICAgICBIYXdrLnB1dChIYXdrQ29uZmln"
+"LkFQSV9ISVNUT1JZLCBkYXRhKTsKICAgICAgICAgICAgICAgICAgICB9CiAgICAgICAgICAgICAg"
+"ICB9LCBoaXN0b3J5LCBpZHgpOwogICAgICAgICAgICAgICAgZGlhbG9nLnNob3coKTsKICAgICAg"
+"ICAgICAgfQogICAgICAgIH0pOwoKICAgICAgICBmaW5kVmlld0J5SWQoUi5pZC5sbEFwaUxpbmUp"
+"LnNldE9uQ2xpY2tMaXN0ZW5lcihuZXcgVmlldy5PbkNsaWNrTGlzdGVuZXIoKSB7CiAgICAgICAg"
+"ICAgIEBPdmVycmlkZQogICAgICAgICAgICBwdWJsaWMgdm9pZCBvbkNsaWNrKFZpZXcgdikgewog"
+"ICAgICAgICAgICAgICAgQXJyYXlMaXN0PFN0cmluZz4gYXBpTGluZXMgPSBIYXdrLmdldChIYXdr"
+"Q29uZmlnLkFQSV9MSU5FX0xJU1QsIG5ldyBBcnJheUxpc3Q8U3RyaW5nPigpKTsKICAgICAgICAg"
+"ICAgICAgIGlmIChhcGlMaW5lcy5pc0VtcHR5KCkpIHsKICAgICAgICAgICAgICAgICAgICBUb2Fz"
+"dC5tYWtlVGV4dChtQ29udGV4dCwgIue6v+i3r+WIl+ihqOS4uuepuiIsIFRvYXN0LkxFTkdUSF9T"
+"SE9SVCkuc2hvdygpOwogICAgICAgICAgICAgICAgICAgIHJldHVybjsKICAgICAgICAgICAgICAg"
+"IH0KICAgICAgICAgICAgICAgIFN0cmluZyBjdXJyZW50ID0gSGF3ay5nZXQoSGF3a0NvbmZpZy5B"
+"UElfVVJMLCAiIik7CiAgICAgICAgICAgICAgICBpbnQgaWR4ID0gMDsKICAgICAgICAgICAgICAg"
+"IGZvciAoaW50IGkgPSAwOyBpIDwgYXBpTGluZXMuc2l6ZSgpOyBpKyspIHsKICAgICAgICAgICAg"
+"ICAgICAgICBpZiAoY3VycmVudC5lcXVhbHMoSGlzdG9yeUhlbHBlci5nZXRBcGlMaW5lVXJsKGFw"
+"aUxpbmVzLmdldChpKSkpKSB7CiAgICAgICAgICAgICAgICAgICAgICAgIGlkeCA9IGk7CiAgICAg"
+"ICAgICAgICAgICAgICAgICAgIGJyZWFrOwogICAgICAgICAgICAgICAgICAgIH0KICAgICAgICAg"
+"ICAgICAgIH0KICAgICAgICAgICAgICAgIFNlbGVjdERpYWxvZzxTdHJpbmc+IGRpYWxvZyA9IG5l"
+"dyBTZWxlY3REaWFsb2c8PihtQWN0aXZpdHkpOwogICAgICAgICAgICAgICAgZGlhbG9nLnNldFRp"
+"cCgi57q/6Lev6YCJ5oupIik7CiAgICAgICAgICAgICAgICBkaWFsb2cuc2V0QWRhcHRlcihuZXcg"
+"U2VsZWN0RGlhbG9nQWRhcHRlci5TZWxlY3REaWFsb2dJbnRlcmZhY2U8U3RyaW5nPigpIHsKICAg"
+"ICAgICAgICAgICAgICAgICBAT3ZlcnJpZGUKICAgICAgICAgICAgICAgICAgICBwdWJsaWMgdm9p"
+"ZCBjbGljayhTdHJpbmcgdmFsdWUsIGludCBwb3MpIHsKICAgICAgICAgICAgICAgICAgICAgICAg"
+"U3RyaW5nIG5ld0FwaSA9IEhpc3RvcnlIZWxwZXIuZ2V0QXBpTGluZVVybCh2YWx1ZSk7CiAgICAg"
+"ICAgICAgICAgICAgICAgICAgIFN0cmluZyBvbGRBcGkgPSBIYXdrLmdldChIYXdrQ29uZmlnLkFQ"
+"SV9VUkwsICIiKTsKICAgICAgICAgICAgICAgICAgICAgICAgaWYgKG5ld0FwaS5pc0VtcHR5KCkp"
+"IHsKICAgICAgICAgICAgICAgICAgICAgICAgICAgIHJldHVybjsKICAgICAgICAgICAgICAgICAg"
+"ICAgICAgfQogICAgICAgICAgICAgICAgICAgICAgICBIYXdrLnB1dChIYXdrQ29uZmlnLkFQSV9V"
+"UkwsIG5ld0FwaSk7CiAgICAgICAgICAgICAgICAgICAgICAgIEhhd2sucHV0KEhhd2tDb25maWcu"
+"TElWRV9BUElfVVJMLCBuZXdBcGkpOwogICAgICAgICAgICAgICAgICAgICAgICBIaXN0b3J5SGVs"
+"cGVyLnNldExpdmVBcGlIaXN0b3J5KG5ld0FwaSk7CiAgICAgICAgICAgICAgICAgICAgICAgIHR2"
+"QXBpLnNldFRleHQobmV3QXBpKTsKICAgICAgICAgICAgICAgICAgICAgICAgcmVmcmVzaEFwaUxp"
+"bmVUZXh0KCk7CiAgICAgICAgICAgICAgICAgICAgICAgIGRpYWxvZy5kaXNtaXNzKCk7CiAgICAg"
+"ICAgICAgICAgICAgICAgICAgIGlmICghb2xkQXBpLmVxdWFscyhuZXdBcGkpKSB7CiAgICAgICAg"
+"ICAgICAgICAgICAgICAgICAgICByZXN0YXJ0QXBwQWZ0ZXJDb25maWdDaGFuZ2VkKCk7CiAgICAg"
+"ICAgICAgICAgICAgICAgICAgIH0KICAgICAgICAgICAgICAgICAgICB9CgogICAgICAgICAgICAg"
+"ICAgICAgIEBPdmVycmlkZQogICAgICAgICAgICAgICAgICAgIHB1YmxpYyBTdHJpbmcgZ2V0RGlz"
+"cGxheShTdHJpbmcgdmFsKSB7CiAgICAgICAgICAgICAgICAgICAgICAgIHJldHVybiBIaXN0b3J5"
+"SGVscGVyLmdldEFwaUxpbmVOYW1lKHZhbCk7CiAgICAgICAgICAgICAgICAgICAgfQogICAgICAg"
+"ICAgICAgICAgfSwgU2VsZWN0RGlhbG9nQWRhcHRlci5zdHJpbmdEaWZmLCBhcGlMaW5lcywgaWR4"
+"KTsKICAgICAgICAgICAgICAgIGRpYWxvZy5zaG93KCk7CiAgICAgICAgICAgIH0KICAgICAgICB9"
+"KTsKCgogICAgICAgIGZpbmRWaWV3QnlJZChSLmlkLmxsTWVkaWFDb2RlYykuc2V0T25DbGlja0xp"
+"c3RlbmVyKG5ldyBWaWV3Lk9uQ2xpY2tMaXN0ZW5lcigpIHsKICAgICAgICAgICAgQE92ZXJyaWRl"
+"CiAgICAgICAgICAgIHB1YmxpYyB2b2lkIG9uQ2xpY2soVmlldyB2KSB7CiAgICAgICAgICAgICAg"
+"ICBMaXN0PElKS0NvZGU+IGlqa0NvZGVzID0gQXBpQ29uZmlnLmdldCgpLmdldElqa0NvZGVzKCk7"
+"CiAgICAgICAgICAgICAgICBpZiAoaWprQ29kZXMgPT0gbnVsbCB8fCBpamtDb2Rlcy5zaXplKCkg"
+"PT0gMCkKICAgICAgICAgICAgICAgICAgICByZXR1cm47CiAgICAgICAgICAgICAgICBGYXN0Q2xp"
+"Y2tDaGVja1V0aWwuY2hlY2sodik7CgogICAgICAgICAgICAgICAgaW50IGRlZmF1bHRQb3MgPSAw"
+"OwogICAgICAgICAgICAgICAgU3RyaW5nIGlqa1NlbCA9IEhhd2suZ2V0KEhhd2tDb25maWcuSUpL"
+"X0NPREVDLCAi56Gs6Kej56CBIik7CiAgICAgICAgICAgICAgICBmb3IgKGludCBqID0gMDsgaiA8"
+"IGlqa0NvZGVzLnNpemUoKTsgaisrKSB7CiAgICAgICAgICAgICAgICAgICAgaWYgKGlqa1NlbC5l"
+"cXVhbHMoaWprQ29kZXMuZ2V0KGopLmdldE5hbWUoKSkpIHsKICAgICAgICAgICAgICAgICAgICAg"
+"ICAgZGVmYXVsdFBvcyA9IGo7CiAgICAgICAgICAgICAgICAgICAgICAgIGJyZWFrOwogICAgICAg"
+"ICAgICAgICAgICAgIH0KICAgICAgICAgICAgICAgIH0KCiAgICAgICAgICAgICAgICBTZWxlY3RE"
+"aWFsb2c8SUpLQ29kZT4gZGlhbG9nID0gbmV3IFNlbGVjdERpYWxvZzw+KG1BY3Rpdml0eSk7CiAg"
+"ICAgICAgICAgICAgICBkaWFsb2cuc2V0VGlwKCLor7fpgInmi6lJSkvop6PnoIEiKTsKICAgICAg"
+"ICAgICAgICAgIGRpYWxvZy5zZXRBZGFwdGVyKG5ldyBTZWxlY3REaWFsb2dBZGFwdGVyLlNlbGVj"
+"dERpYWxvZ0ludGVyZmFjZTxJSktDb2RlPigpIHsKICAgICAgICAgICAgICAgICAgICBAT3ZlcnJp"
+"ZGUKICAgICAgICAgICAgICAgICAgICBwdWJsaWMgdm9pZCBjbGljayhJSktDb2RlIHZhbHVlLCBp"
+"bnQgcG9zKSB7CiAgICAgICAgICAgICAgICAgICAgICAgIHZhbHVlLnNlbGVjdGVkKHRydWUpOwog"
+"ICAgICAgICAgICAgICAgICAgICAgICB0dk1lZGlhQ29kZWMuc2V0VGV4dCh2YWx1ZS5nZXROYW1l"
+"KCkpOwogICAgICAgICAgICAgICAgICAgIH0KCiAgICAgICAgICAgICAgICAgICAgQE92ZXJyaWRl"
+"CiAgICAgICAgICAgICAgICAgICAgcHVibGljIFN0cmluZyBnZXREaXNwbGF5KElKS0NvZGUgdmFs"
+"KSB7CiAgICAgICAgICAgICAgICAgICAgICAgIHJldHVybiB2YWwuZ2V0TmFtZSgpOwogICAgICAg"
+"ICAgICAgICAgICAgIH0KICAgICAgICAgICAgICAgIH0sIG5ldyBEaWZmVXRpbC5JdGVtQ2FsbGJh"
+"Y2s8SUpLQ29kZT4oKSB7CiAgICAgICAgICAgICAgICAgICAgQE92ZXJyaWRlCiAgICAgICAgICAg"
+"ICAgICAgICAgcHVibGljIGJvb2xlYW4gYXJlSXRlbXNUaGVTYW1lKEBOb25OdWxsIEBOb3ROdWxs"
+"IElKS0NvZGUgb2xkSXRlbSwgQE5vbk51bGwgQE5vdE51bGwgSUpLQ29kZSBuZXdJdGVtKSB7CiAg"
+"ICAgICAgICAgICAgICAgICAgICAgIHJldHVybiBvbGRJdGVtID09IG5ld0l0ZW07CiAgICAgICAg"
+"ICAgICAgICAgICAgfQoKICAgICAgICAgICAgICAgICAgICBAT3ZlcnJpZGUKICAgICAgICAgICAg"
+"ICAgICAgICBwdWJsaWMgYm9vbGVhbiBhcmVDb250ZW50c1RoZVNhbWUoQE5vbk51bGwgQE5vdE51"
+"bGwgSUpLQ29kZSBvbGRJdGVtLCBATm9uTnVsbCBATm90TnVsbCBJSktDb2RlIG5ld0l0ZW0pIHsK"
+"ICAgICAgICAgICAgICAgICAgICAgICAgcmV0dXJuIG9sZEl0ZW0uZ2V0TmFtZSgpLmVxdWFscyhu"
+"ZXdJdGVtLmdldE5hbWUoKSk7CiAgICAgICAgICAgICAgICAgICAgfQogICAgICAgICAgICAgICAg"
+"fSwgaWprQ29kZXMsIGRlZmF1bHRQb3MpOwogICAgICAgICAgICAgICAgZGlhbG9nLnNob3coKTsK"
+"ICAgICAgICAgICAgfQogICAgICAgIH0pOwogICAgICAgIGZpbmRWaWV3QnlJZChSLmlkLmxsU2Nh"
+"bGUpLnNldE9uQ2xpY2tMaXN0ZW5lcihuZXcgVmlldy5PbkNsaWNrTGlzdGVuZXIoKSB7CiAgICAg"
+"ICAgICAgIEBPdmVycmlkZQogICAgICAgICAgICBwdWJsaWMgdm9pZCBvbkNsaWNrKFZpZXcgdikg"
+"ewogICAgICAgICAgICAgICAgRmFzdENsaWNrQ2hlY2tVdGlsLmNoZWNrKHYpOwogICAgICAgICAg"
+"ICAgICAgaW50IGRlZmF1bHRQb3MgPSBIYXdrLmdldChIYXdrQ29uZmlnLlBMQVlfU0NBTEUsIDAp"
+"OwogICAgICAgICAgICAgICAgQXJyYXlMaXN0PEludGVnZXI+IHBsYXllcnMgPSBuZXcgQXJyYXlM"
+"aXN0PD4oKTsKICAgICAgICAgICAgICAgIHBsYXllcnMuYWRkKDApOwogICAgICAgICAgICAgICAg"
+"cGxheWVycy5hZGQoMSk7CiAgICAgICAgICAgICAgICBwbGF5ZXJzLmFkZCgyKTsKICAgICAgICAg"
+"ICAgICAgIHBsYXllcnMuYWRkKDMpOwogICAgICAgICAgICAgICAgcGxheWVycy5hZGQoNCk7CiAg"
+"ICAgICAgICAgICAgICBwbGF5ZXJzLmFkZCg1KTsKICAgICAgICAgICAgICAgIFNlbGVjdERpYWxv"
+"ZzxJbnRlZ2VyPiBkaWFsb2cgPSBuZXcgU2VsZWN0RGlhbG9nPD4obUFjdGl2aXR5KTsKICAgICAg"
+"ICAgICAgICAgIGRpYWxvZy5zZXRUaXAoIuivt+mAieaLqem7mOiupOeUu+mdoue8qeaUviIpOwog"
+"ICAgICAgICAgICAgICAgZGlhbG9nLnNldEFkYXB0ZXIobmV3IFNlbGVjdERpYWxvZ0FkYXB0ZXIu"
+"U2VsZWN0RGlhbG9nSW50ZXJmYWNlPEludGVnZXI+KCkgewogICAgICAgICAgICAgICAgICAgIEBP"
+"dmVycmlkZQogICAgICAgICAgICAgICAgICAgIHB1YmxpYyB2b2lkIGNsaWNrKEludGVnZXIgdmFs"
+"dWUsIGludCBwb3MpIHsKICAgICAgICAgICAgICAgICAgICAgICAgSGF3ay5wdXQoSGF3a0NvbmZp"
+"Zy5QTEFZX1NDQUxFLCB2YWx1ZSk7CiAgICAgICAgICAgICAgICAgICAgICAgIHR2U2NhbGUuc2V0"
+"VGV4dChQbGF5ZXJIZWxwZXIuZ2V0U2NhbGVOYW1lKHZhbHVlKSk7CiAgICAgICAgICAgICAgICAg"
+"ICAgfQoKICAgICAgICAgICAgICAgICAgICBAT3ZlcnJpZGUKICAgICAgICAgICAgICAgICAgICBw"
+"dWJsaWMgU3RyaW5nIGdldERpc3BsYXkoSW50ZWdlciB2YWwpIHsKICAgICAgICAgICAgICAgICAg"
+"ICAgICAgcmV0dXJuIFBsYXllckhlbHBlci5nZXRTY2FsZU5hbWUodmFsKTsKICAgICAgICAgICAg"
+"ICAgICAgICB9CiAgICAgICAgICAgICAgICB9LCBuZXcgRGlmZlV0aWwuSXRlbUNhbGxiYWNrPElu"
+"dGVnZXI+KCkgewogICAgICAgICAgICAgICAgICAgIEBPdmVycmlkZQogICAgICAgICAgICAgICAg"
+"ICAgIHB1YmxpYyBib29sZWFuIGFyZUl0ZW1zVGhlU2FtZShATm9uTnVsbCBATm90TnVsbCBJbnRl"
+"Z2VyIG9sZEl0ZW0sIEBOb25OdWxsIEBOb3ROdWxsIEludGVnZXIgbmV3SXRlbSkgewogICAgICAg"
+"ICAgICAgICAgICAgICAgICByZXR1cm4gb2xkSXRlbS5pbnRWYWx1ZSgpID09IG5ld0l0ZW0uaW50"
+"VmFsdWUoKTsKICAgICAgICAgICAgICAgICAgICB9CgogICAgICAgICAgICAgICAgICAgIEBPdmVy"
+"cmlkZQogICAgICAgICAgICAgICAgICAgIHB1YmxpYyBib29sZWFuIGFyZUNvbnRlbnRzVGhlU2Ft"
+"ZShATm9uTnVsbCBATm90TnVsbCBJbnRlZ2VyIG9sZEl0ZW0sIEBOb25OdWxsIEBOb3ROdWxsIElu"
+"dGVnZXIgbmV3SXRlbSkgewogICAgICAgICAgICAgICAgICAgICAgICByZXR1cm4gb2xkSXRlbS5p"
+"bnRWYWx1ZSgpID09IG5ld0l0ZW0uaW50VmFsdWUoKTsKICAgICAgICAgICAgICAgICAgICB9CiAg"
+"ICAgICAgICAgICAgICB9LCBwbGF5ZXJzLCBkZWZhdWx0UG9zKTsKICAgICAgICAgICAgICAgIGRp"
+"YWxvZy5zaG93KCk7CiAgICAgICAgICAgIH0KICAgICAgICB9KTsKICAgICAgICBmaW5kVmlld0J5"
+"SWQoUi5pZC5sbFBsYXkpLnNldE9uQ2xpY2tMaXN0ZW5lcihuZXcgVmlldy5PbkNsaWNrTGlzdGVu"
+"ZXIoKSB7CiAgICAgICAgICAgIEBPdmVycmlkZQogICAgICAgICAgICBwdWJsaWMgdm9pZCBvbkNs"
+"aWNrKFZpZXcgdikgewogICAgICAgICAgICAgICAgRmFzdENsaWNrQ2hlY2tVdGlsLmNoZWNrKHYp"
+"OwogICAgICAgICAgICAgICAgaW50IHBsYXllclR5cGUgPSBIYXdrLmdldChIYXdrQ29uZmlnLlBM"
+"QVlfVFlQRSwgMik7CiAgICAgICAgICAgICAgICBpbnQgZGVmYXVsdFBvcyA9IDA7CiAgICAgICAg"
+"ICAgICAgICBBcnJheUxpc3Q8SW50ZWdlcj4gcGxheWVycyA9IFBsYXllckhlbHBlci5nZXRFeGlz"
+"dFBsYXllclR5cGVzKCk7CiAgICAgICAgICAgICAgICBBcnJheUxpc3Q8SW50ZWdlcj4gcmVuZGVy"
+"cyA9IG5ldyBBcnJheUxpc3Q8PigpOwogICAgICAgICAgICAgICAgZm9yKGludCBwID0gMDsgcDxw"
+"bGF5ZXJzLnNpemUoKTsgcCsrKSB7CiAgICAgICAgICAgICAgICAgICAgcmVuZGVycy5hZGQocCk7"
+"CiAgICAgICAgICAgICAgICAgICAgaWYgKHBsYXllcnMuZ2V0KHApID09IHBsYXllclR5cGUpIHsK"
+"ICAgICAgICAgICAgICAgICAgICAgICAgZGVmYXVsdFBvcyA9IHA7CiAgICAgICAgICAgICAgICAg"
+"ICAgfQogICAgICAgICAgICAgICAgfQogICAgICAgICAgICAgICAgU2VsZWN0RGlhbG9nPEludGVn"
+"ZXI+IGRpYWxvZyA9IG5ldyBTZWxlY3REaWFsb2c8PihtQWN0aXZpdHkpOwogICAgICAgICAgICAg"
+"ICAgZGlhbG9nLnNldFRpcCgi6K+36YCJ5oup6buY6K6k5pKt5pS+5ZmoIik7CiAgICAgICAgICAg"
+"ICAgICBkaWFsb2cuc2V0QWRhcHRlcihuZXcgU2VsZWN0RGlhbG9nQWRhcHRlci5TZWxlY3REaWFs"
+"b2dJbnRlcmZhY2U8SW50ZWdlcj4oKSB7CiAgICAgICAgICAgICAgICAgICAgQE92ZXJyaWRlCiAg"
+"ICAgICAgICAgICAgICAgICAgcHVibGljIHZvaWQgY2xpY2soSW50ZWdlciB2YWx1ZSwgaW50IHBv"
+"cykgewogICAgICAgICAgICAgICAgICAgICAgICBJbnRlZ2VyIHRoaXNQbGF5ZXJUeXBlID0gcGxh"
+"eWVycy5nZXQocG9zKTsKICAgICAgICAgICAgICAgICAgICAgICAgSGF3ay5wdXQoSGF3a0NvbmZp"
+"Zy5QTEFZX1RZUEUsIHRoaXNQbGF5ZXJUeXBlKTsKICAgICAgICAgICAgICAgICAgICAgICAgdHZQ"
+"bGF5LnNldFRleHQoUGxheWVySGVscGVyLmdldFBsYXllck5hbWUodGhpc1BsYXllclR5cGUpKTsK"
+"ICAgICAgICAgICAgICAgICAgICAgICAgUGxheWVySGVscGVyLmluaXQoKTsKICAgICAgICAgICAg"
+"ICAgICAgICB9CgogICAgICAgICAgICAgICAgICAgIEBPdmVycmlkZQogICAgICAgICAgICAgICAg"
+"ICAgIHB1YmxpYyBTdHJpbmcgZ2V0RGlzcGxheShJbnRlZ2VyIHZhbCkgewogICAgICAgICAgICAg"
+"ICAgICAgICAgICBJbnRlZ2VyIHBsYXllclR5cGUgPSBwbGF5ZXJzLmdldCh2YWwpOwogICAgICAg"
+"ICAgICAgICAgICAgICAgICByZXR1cm4gUGxheWVySGVscGVyLmdldFBsYXllck5hbWUocGxheWVy"
+"VHlwZSk7CiAgICAgICAgICAgICAgICAgICAgfQogICAgICAgICAgICAgICAgfSwgbmV3IERpZmZV"
+"dGlsLkl0ZW1DYWxsYmFjazxJbnRlZ2VyPigpIHsKICAgICAgICAgICAgICAgICAgICBAT3ZlcnJp"
+"ZGUKICAgICAgICAgICAgICAgICAgICBwdWJsaWMgYm9vbGVhbiBhcmVJdGVtc1RoZVNhbWUoQE5v"
+"bk51bGwgQE5vdE51bGwgSW50ZWdlciBvbGRJdGVtLCBATm9uTnVsbCBATm90TnVsbCBJbnRlZ2Vy"
+"IG5ld0l0ZW0pIHsKICAgICAgICAgICAgICAgICAgICAgICAgcmV0dXJuIG9sZEl0ZW0uaW50VmFs"
+"dWUoKSA9PSBuZXdJdGVtLmludFZhbHVlKCk7CiAgICAgICAgICAgICAgICAgICAgfQoKICAgICAg"
+"ICAgICAgICAgICAgICBAT3ZlcnJpZGUKICAgICAgICAgICAgICAgICAgICBwdWJsaWMgYm9vbGVh"
+"biBhcmVDb250ZW50c1RoZVNhbWUoQE5vbk51bGwgQE5vdE51bGwgSW50ZWdlciBvbGRJdGVtLCBA"
+"Tm9uTnVsbCBATm90TnVsbCBJbnRlZ2VyIG5ld0l0ZW0pIHsKICAgICAgICAgICAgICAgICAgICAg"
+"ICAgcmV0dXJuIG9sZEl0ZW0uaW50VmFsdWUoKSA9PSBuZXdJdGVtLmludFZhbHVlKCk7CiAgICAg"
+"ICAgICAgICAgICAgICAgfQogICAgICAgICAgICAgICAgfSwgcmVuZGVycywgZGVmYXVsdFBvcyk7"
+"CiAgICAgICAgICAgICAgICBkaWFsb2cuc2hvdygpOwogICAgICAgICAgICB9CiAgICAgICAgfSk7"
+"CiAgICAgICAgZmluZFZpZXdCeUlkKFIuaWQubGxSZW5kZXIpLnNldE9uQ2xpY2tMaXN0ZW5lcihu"
+"ZXcgVmlldy5PbkNsaWNrTGlzdGVuZXIoKSB7CiAgICAgICAgICAgIEBPdmVycmlkZQogICAgICAg"
+"ICAgICBwdWJsaWMgdm9pZCBvbkNsaWNrKFZpZXcgdikgewogICAgICAgICAgICAgICAgRmFzdENs"
+"aWNrQ2hlY2tVdGlsLmNoZWNrKHYpOwogICAgICAgICAgICAgICAgaW50IGRlZmF1bHRQb3MgPSBI"
+"YXdrLmdldChIYXdrQ29uZmlnLlBMQVlfUkVOREVSLCAwKTsKICAgICAgICAgICAgICAgIEFycmF5"
+"TGlzdDxJbnRlZ2VyPiByZW5kZXJzID0gbmV3IEFycmF5TGlzdDw+KCk7CiAgICAgICAgICAgICAg"
+"ICByZW5kZXJzLmFkZCgwKTsKICAgICAgICAgICAgICAgIHJlbmRlcnMuYWRkKDEpOwogICAgICAg"
+"ICAgICAgICAgU2VsZWN0RGlhbG9nPEludGVnZXI+IGRpYWxvZyA9IG5ldyBTZWxlY3REaWFsb2c8"
+"PihtQWN0aXZpdHkpOwogICAgICAgICAgICAgICAgZGlhbG9nLnNldFRpcCgi6K+36YCJ5oup6buY"
+"6K6k5riy5p+T5pa55byPIik7CiAgICAgICAgICAgICAgICBkaWFsb2cuc2V0QWRhcHRlcihuZXcg"
+"U2VsZWN0RGlhbG9nQWRhcHRlci5TZWxlY3REaWFsb2dJbnRlcmZhY2U8SW50ZWdlcj4oKSB7CiAg"
+"ICAgICAgICAgICAgICAgICAgQE92ZXJyaWRlCiAgICAgICAgICAgICAgICAgICAgcHVibGljIHZv"
+"aWQgY2xpY2soSW50ZWdlciB2YWx1ZSwgaW50IHBvcykgewogICAgICAgICAgICAgICAgICAgICAg"
+"ICBIYXdrLnB1dChIYXdrQ29uZmlnLlBMQVlfUkVOREVSLCB2YWx1ZSk7CiAgICAgICAgICAgICAg"
+"ICAgICAgICAgIHR2UmVuZGVyLnNldFRleHQoUGxheWVySGVscGVyLmdldFJlbmRlck5hbWUodmFs"
+"dWUpKTsKICAgICAgICAgICAgICAgICAgICAgICAgUGxheWVySGVscGVyLmluaXQoKTsKICAgICAg"
+"ICAgICAgICAgICAgICB9CgogICAgICAgICAgICAgICAgICAgIEBPdmVycmlkZQogICAgICAgICAg"
+"ICAgICAgICAgIHB1YmxpYyBTdHJpbmcgZ2V0RGlzcGxheShJbnRlZ2VyIHZhbCkgewogICAgICAg"
+"ICAgICAgICAgICAgICAgICByZXR1cm4gUGxheWVySGVscGVyLmdldFJlbmRlck5hbWUodmFsKTsK"
+"ICAgICAgICAgICAgICAgICAgICB9CiAgICAgICAgICAgICAgICB9LCBuZXcgRGlmZlV0aWwuSXRl"
+"bUNhbGxiYWNrPEludGVnZXI+KCkgewogICAgICAgICAgICAgICAgICAgIEBPdmVycmlkZQogICAg"
+"ICAgICAgICAgICAgICAgIHB1YmxpYyBib29sZWFuIGFyZUl0ZW1zVGhlU2FtZShATm9uTnVsbCBA"
+"Tm90TnVsbCBJbnRlZ2VyIG9sZEl0ZW0sIEBOb25OdWxsIEBOb3ROdWxsIEludGVnZXIgbmV3SXRl"
+"bSkgewogICAgICAgICAgICAgICAgICAgICAgICByZXR1cm4gb2xkSXRlbS5pbnRWYWx1ZSgpID09"
+"IG5ld0l0ZW0uaW50VmFsdWUoKTsKICAgICAgICAgICAgICAgICAgICB9CgogICAgICAgICAgICAg"
+"ICAgICAgIEBPdmVycmlkZQogICAgICAgICAgICAgICAgICAgIHB1YmxpYyBib29sZWFuIGFyZUNv"
+"bnRlbnRzVGhlU2FtZShATm9uTnVsbCBATm90TnVsbCBJbnRlZ2VyIG9sZEl0ZW0sIEBOb25OdWxs"
+"IEBOb3ROdWxsIEludGVnZXIgbmV3SXRlbSkgewogICAgICAgICAgICAgICAgICAgICAgICByZXR1"
+"cm4gb2xkSXRlbS5pbnRWYWx1ZSgpID09IG5ld0l0ZW0uaW50VmFsdWUoKTsKICAgICAgICAgICAg"
+"ICAgICAgICB9CiAgICAgICAgICAgICAgICB9LCByZW5kZXJzLCBkZWZhdWx0UG9zKTsKICAgICAg"
+"ICAgICAgICAgIGRpYWxvZy5zaG93KCk7CiAgICAgICAgICAgIH0KICAgICAgICB9KTsKICAgICAg"
+"ICBmaW5kVmlld0J5SWQoUi5pZC5sbEhvbWVSZWMpLnNldE9uQ2xpY2tMaXN0ZW5lcihuZXcgVmll"
+"dy5PbkNsaWNrTGlzdGVuZXIoKSB7CiAgICAgICAgICAgIEBPdmVycmlkZQogICAgICAgICAgICBw"
+"dWJsaWMgdm9pZCBvbkNsaWNrKFZpZXcgdikgewogICAgICAgICAgICAgICAgRmFzdENsaWNrQ2hl"
+"Y2tVdGlsLmNoZWNrKHYpOwogICAgICAgICAgICAgICAgaW50IGRlZmF1bHRQb3MgPSBIYXdrLmdl"
+"dChIYXdrQ29uZmlnLkhPTUVfUkVDLCBIYXdrQ29uZmlnLkRFRkFVTFRfSE9NRV9SRUMpOwogICAg"
+"ICAgICAgICAgICAgQXJyYXlMaXN0PEludGVnZXI+IHR5cGVzID0gbmV3IEFycmF5TGlzdDw+KCk7"
+"CiAgICAgICAgICAgICAgICB0eXBlcy5hZGQoMCk7CiAgICAgICAgICAgICAgICB0eXBlcy5hZGQo"
+"MSk7CiAgICAgICAgICAgICAgICB0eXBlcy5hZGQoMik7CiAgICAgICAgICAgICAgICBTZWxlY3RE"
+"aWFsb2c8SW50ZWdlcj4gZGlhbG9nID0gbmV3IFNlbGVjdERpYWxvZzw+KG1BY3Rpdml0eSk7CiAg"
+"ICAgICAgICAgICAgICBkaWFsb2cuc2V0VGlwKCLor7fpgInmi6npppbpobXliJfooajmlbDmja4i"
+"KTsKICAgICAgICAgICAgICAgIGRpYWxvZy5zZXRBZGFwdGVyKG5ldyBTZWxlY3REaWFsb2dBZGFw"
+"dGVyLlNlbGVjdERpYWxvZ0ludGVyZmFjZTxJbnRlZ2VyPigpIHsKICAgICAgICAgICAgICAgICAg"
+"ICBAT3ZlcnJpZGUKICAgICAgICAgICAgICAgICAgICBwdWJsaWMgdm9pZCBjbGljayhJbnRlZ2Vy"
+"IHZhbHVlLCBpbnQgcG9zKSB7CiAgICAgICAgICAgICAgICAgICAgICAgIEhhd2sucHV0KEhhd2tD"
+"b25maWcuSE9NRV9SRUMsIHZhbHVlKTsKICAgICAgICAgICAgICAgICAgICAgICAgdHZIb21lUmVj"
+"LnNldFRleHQoZ2V0SG9tZVJlY05hbWUodmFsdWUpKTsKICAgICAgICAgICAgICAgICAgICB9Cgog"
+"ICAgICAgICAgICAgICAgICAgIEBPdmVycmlkZQogICAgICAgICAgICAgICAgICAgIHB1YmxpYyBT"
+"dHJpbmcgZ2V0RGlzcGxheShJbnRlZ2VyIHZhbCkgewogICAgICAgICAgICAgICAgICAgICAgICBy"
+"ZXR1cm4gZ2V0SG9tZVJlY05hbWUodmFsKTsKICAgICAgICAgICAgICAgICAgICB9CiAgICAgICAg"
+"ICAgICAgICB9LCBuZXcgRGlmZlV0aWwuSXRlbUNhbGxiYWNrPEludGVnZXI+KCkgewogICAgICAg"
+"ICAgICAgICAgICAgIEBPdmVycmlkZQogICAgICAgICAgICAgICAgICAgIHB1YmxpYyBib29sZWFu"
+"IGFyZUl0ZW1zVGhlU2FtZShATm9uTnVsbCBATm90TnVsbCBJbnRlZ2VyIG9sZEl0ZW0sIEBOb25O"
+"dWxsIEBOb3ROdWxsIEludGVnZXIgbmV3SXRlbSkgewogICAgICAgICAgICAgICAgICAgICAgICBy"
+"ZXR1cm4gb2xkSXRlbS5pbnRWYWx1ZSgpID09IG5ld0l0ZW0uaW50VmFsdWUoKTsKICAgICAgICAg"
+"ICAgICAgICAgICB9CgogICAgICAgICAgICAgICAgICAgIEBPdmVycmlkZQogICAgICAgICAgICAg"
+"ICAgICAgIHB1YmxpYyBib29sZWFuIGFyZUNvbnRlbnRzVGhlU2FtZShATm9uTnVsbCBATm90TnVs"
+"bCBJbnRlZ2VyIG9sZEl0ZW0sIEBOb25OdWxsIEBOb3ROdWxsIEludGVnZXIgbmV3SXRlbSkgewog"
+"ICAgICAgICAgICAgICAgICAgICAgICByZXR1cm4gb2xkSXRlbS5pbnRWYWx1ZSgpID09IG5ld0l0"
+"ZW0uaW50VmFsdWUoKTsKICAgICAgICAgICAgICAgICAgICB9CiAgICAgICAgICAgICAgICB9LCB0"
+"eXBlcywgZGVmYXVsdFBvcyk7CiAgICAgICAgICAgICAgICBkaWFsb2cuc2hvdygpOwogICAgICAg"
+"ICAgICB9CiAgICAgICAgfSk7CiAgICAgICAgZmluZFZpZXdCeUlkKFIuaWQubGxTZWFyY2hWaWV3"
+"KS5zZXRPbkNsaWNrTGlzdGVuZXIobmV3IFZpZXcuT25DbGlja0xpc3RlbmVyKCkgewogICAgICAg"
+"ICAgICBAT3ZlcnJpZGUKICAgICAgICAgICAgcHVibGljIHZvaWQgb25DbGljayhWaWV3IHYpIHsK"
+"ICAgICAgICAgICAgICAgIEZhc3RDbGlja0NoZWNrVXRpbC5jaGVjayh2KTsKICAgICAgICAgICAg"
+"ICAgIGludCBkZWZhdWx0UG9zID0gSGF3ay5nZXQoSGF3a0NvbmZpZy5TRUFSQ0hfVklFVywgMCk7"
+"CiAgICAgICAgICAgICAgICBBcnJheUxpc3Q8SW50ZWdlcj4gdHlwZXMgPSBuZXcgQXJyYXlMaXN0"
+"PD4oKTsKICAgICAgICAgICAgICAgIHR5cGVzLmFkZCgwKTsKICAgICAgICAgICAgICAgIHR5cGVz"
+"LmFkZCgxKTsKICAgICAgICAgICAgICAgIFNlbGVjdERpYWxvZzxJbnRlZ2VyPiBkaWFsb2cgPSBu"
+"ZXcgU2VsZWN0RGlhbG9nPD4obUFjdGl2aXR5KTsKICAgICAgICAgICAgICAgIGRpYWxvZy5zZXRU"
+"aXAoIuivt+mAieaLqeaQnOe0ouinhuWbviIpOwogICAgICAgICAgICAgICAgZGlhbG9nLnNldEFk"
+"YXB0ZXIobmV3IFNlbGVjdERpYWxvZ0FkYXB0ZXIuU2VsZWN0RGlhbG9nSW50ZXJmYWNlPEludGVn"
+"ZXI+KCkgewogICAgICAgICAgICAgICAgICAgIEBPdmVycmlkZQogICAgICAgICAgICAgICAgICAg"
+"IHB1YmxpYyB2b2lkIGNsaWNrKEludGVnZXIgdmFsdWUsIGludCBwb3MpIHsKICAgICAgICAgICAg"
+"ICAgICAgICAgICAgSGF3ay5wdXQoSGF3a0NvbmZpZy5TRUFSQ0hfVklFVywgdmFsdWUpOwogICAg"
+"ICAgICAgICAgICAgICAgICAgICB0dlNlYXJjaFZpZXcuc2V0VGV4dChnZXRTZWFyY2hWaWV3KHZh"
+"bHVlKSk7CiAgICAgICAgICAgICAgICAgICAgfQoKICAgICAgICAgICAgICAgICAgICBAT3ZlcnJp"
+"ZGUKICAgICAgICAgICAgICAgICAgICBwdWJsaWMgU3RyaW5nIGdldERpc3BsYXkoSW50ZWdlciB2"
+"YWwpIHsKICAgICAgICAgICAgICAgICAgICAgICAgcmV0dXJuIGdldFNlYXJjaFZpZXcodmFsKTsK"
+"ICAgICAgICAgICAgICAgICAgICB9CiAgICAgICAgICAgICAgICB9LCBuZXcgRGlmZlV0aWwuSXRl"
+"bUNhbGxiYWNrPEludGVnZXI+KCkgewogICAgICAgICAgICAgICAgICAgIEBPdmVycmlkZQogICAg"
+"ICAgICAgICAgICAgICAgIHB1YmxpYyBib29sZWFuIGFyZUl0ZW1zVGhlU2FtZShATm9uTnVsbCBA"
+"Tm90TnVsbCBJbnRlZ2VyIG9sZEl0ZW0sIEBOb25OdWxsIEBOb3ROdWxsIEludGVnZXIgbmV3SXRl"
+"bSkgewogICAgICAgICAgICAgICAgICAgICAgICByZXR1cm4gb2xkSXRlbS5pbnRWYWx1ZSgpID09"
+"IG5ld0l0ZW0uaW50VmFsdWUoKTsKICAgICAgICAgICAgICAgICAgICB9CgogICAgICAgICAgICAg"
+"ICAgICAgIEBPdmVycmlkZQogICAgICAgICAgICAgICAgICAgIHB1YmxpYyBib29sZWFuIGFyZUNv"
+"bnRlbnRzVGhlU2FtZShATm9uTnVsbCBATm90TnVsbCBJbnRlZ2VyIG9sZEl0ZW0sIEBOb25OdWxs"
+"IEBOb3ROdWxsIEludGVnZXIgbmV3SXRlbSkgewogICAgICAgICAgICAgICAgICAgICAgICByZXR1"
+"cm4gb2xkSXRlbS5pbnRWYWx1ZSgpID09IG5ld0l0ZW0uaW50VmFsdWUoKTsKICAgICAgICAgICAg"
+"ICAgICAgICB9CiAgICAgICAgICAgICAgICB9LCB0eXBlcywgZGVmYXVsdFBvcyk7CiAgICAgICAg"
+"ICAgICAgICBkaWFsb2cuc2hvdygpOwogICAgICAgICAgICB9CiAgICAgICAgfSk7CiAgICAgICAg"
+"U2V0dGluZ0FjdGl2aXR5LmNhbGxiYWNrID0gbmV3IFNldHRpbmdBY3Rpdml0eS5EZXZNb2RlQ2Fs"
+"bGJhY2soKSB7CiAgICAgICAgICAgIEBPdmVycmlkZQogICAgICAgICAgICBwdWJsaWMgdm9pZCBv"
+"bkNoYW5nZSgpIHsKICAgICAgICAgICAgICAgIGZpbmRWaWV3QnlJZChSLmlkLmxsRGVidWcpLnNl"
+"dFZpc2liaWxpdHkoVmlldy5WSVNJQkxFKTsKICAgICAgICAgICAgfQogICAgICAgIH07CgogICAg"
+"ICAgIGZpbmRWaWV3QnlJZChSLmlkLnNob3dQcmV2aWV3KS5zZXRPbkNsaWNrTGlzdGVuZXIobmV3"
+"IFZpZXcuT25DbGlja0xpc3RlbmVyKCkgewogICAgICAgICAgICBAT3ZlcnJpZGUKICAgICAgICAg"
+"ICAgcHVibGljIHZvaWQgb25DbGljayhWaWV3IHYpIHsKICAgICAgICAgICAgICAgIEZhc3RDbGlj"
+"a0NoZWNrVXRpbC5jaGVjayh2KTsKICAgICAgICAgICAgICAgIEhhd2sucHV0KEhhd2tDb25maWcu"
+"U0hPV19QUkVWSUVXLCAhSGF3ay5nZXQoSGF3a0NvbmZpZy5TSE9XX1BSRVZJRVcsIHRydWUpKTsK"
+"ICAgICAgICAgICAgICAgIHR2U2hvd1ByZXZpZXdUZXh0LnNldFRleHQoSGF3ay5nZXQoSGF3a0Nv"
+"bmZpZy5TSE9XX1BSRVZJRVcsIHRydWUpID8gIuW8gOWQryIgOiAi5YWz6ZetIik7CiAgICAgICAg"
+"ICAgIH0KICAgICAgICB9KTsKICAgICAgICBmaW5kVmlld0J5SWQoUi5pZC5sbEhpc3RvcnlOdW0p"
+"LnNldE9uQ2xpY2tMaXN0ZW5lcihuZXcgVmlldy5PbkNsaWNrTGlzdGVuZXIoKSB7CiAgICAgICAg"
+"ICAgIEBPdmVycmlkZQogICAgICAgICAgICBwdWJsaWMgdm9pZCBvbkNsaWNrKFZpZXcgdikgewog"
+"ICAgICAgICAgICAgICAgRmFzdENsaWNrQ2hlY2tVdGlsLmNoZWNrKHYpOwogICAgICAgICAgICAg"
+"ICAgaW50IGRlZmF1bHRQb3MgPSBIYXdrLmdldChIYXdrQ29uZmlnLkhJU1RPUllfTlVNLCAwKTsK"
+"ICAgICAgICAgICAgICAgIEFycmF5TGlzdDxJbnRlZ2VyPiB0eXBlcyA9IG5ldyBBcnJheUxpc3Q8"
+"PigpOwogICAgICAgICAgICAgICAgdHlwZXMuYWRkKDApOwogICAgICAgICAgICAgICAgdHlwZXMu"
+"YWRkKDEpOwogICAgICAgICAgICAgICAgdHlwZXMuYWRkKDIpOwogICAgICAgICAgICAgICAgU2Vs"
+"ZWN0RGlhbG9nPEludGVnZXI+IGRpYWxvZyA9IG5ldyBTZWxlY3REaWFsb2c8PihtQWN0aXZpdHkp"
+"OwogICAgICAgICAgICAgICAgZGlhbG9nLnNldFRpcCgi5L+d55WZ5Y6G5Y+y6K6w5b2V5pWw6YeP"
+"Iik7CiAgICAgICAgICAgICAgICBkaWFsb2cuc2V0QWRhcHRlcihuZXcgU2VsZWN0RGlhbG9nQWRh"
+"cHRlci5TZWxlY3REaWFsb2dJbnRlcmZhY2U8SW50ZWdlcj4oKSB7CiAgICAgICAgICAgICAgICAg"
+"ICAgQE92ZXJyaWRlCiAgICAgICAgICAgICAgICAgICAgcHVibGljIHZvaWQgY2xpY2soSW50ZWdl"
+"ciB2YWx1ZSwgaW50IHBvcykgewogICAgICAgICAgICAgICAgICAgICAgICBIYXdrLnB1dChIYXdr"
+"Q29uZmlnLkhJU1RPUllfTlVNLCB2YWx1ZSk7CiAgICAgICAgICAgICAgICAgICAgICAgIHR2SGlz"
+"dG9yeU51bS5zZXRUZXh0KEhpc3RvcnlIZWxwZXIuZ2V0SGlzdG9yeU51bU5hbWUodmFsdWUpKTsK"
+"ICAgICAgICAgICAgICAgICAgICB9CgogICAgICAgICAgICAgICAgICAgIEBPdmVycmlkZQogICAg"
+"ICAgICAgICAgICAgICAgIHB1YmxpYyBTdHJpbmcgZ2V0RGlzcGxheShJbnRlZ2VyIHZhbCkgewog"
+"ICAgICAgICAgICAgICAgICAgICAgICByZXR1cm4gSGlzdG9yeUhlbHBlci5nZXRIaXN0b3J5TnVt"
+"TmFtZSh2YWwpOwogICAgICAgICAgICAgICAgICAgIH0KICAgICAgICAgICAgICAgIH0sIG5ldyBE"
+"aWZmVXRpbC5JdGVtQ2FsbGJhY2s8SW50ZWdlcj4oKSB7CiAgICAgICAgICAgICAgICAgICAgQE92"
+"ZXJyaWRlCiAgICAgICAgICAgICAgICAgICAgcHVibGljIGJvb2xlYW4gYXJlSXRlbXNUaGVTYW1l"
+"KEBOb25OdWxsIEBOb3ROdWxsIEludGVnZXIgb2xkSXRlbSwgQE5vbk51bGwgQE5vdE51bGwgSW50"
+"ZWdlciBuZXdJdGVtKSB7CiAgICAgICAgICAgICAgICAgICAgICAgIHJldHVybiBvbGRJdGVtLmlu"
+"dFZhbHVlKCkgPT0gbmV3SXRlbS5pbnRWYWx1ZSgpOwogICAgICAgICAgICAgICAgICAgIH0KCiAg"
+"ICAgICAgICAgICAgICAgICAgQE92ZXJyaWRlCiAgICAgICAgICAgICAgICAgICAgcHVibGljIGJv"
+"b2xlYW4gYXJlQ29udGVudHNUaGVTYW1lKEBOb25OdWxsIEBOb3ROdWxsIEludGVnZXIgb2xkSXRl"
+"bSwgQE5vbk51bGwgQE5vdE51bGwgSW50ZWdlciBuZXdJdGVtKSB7CiAgICAgICAgICAgICAgICAg"
+"ICAgICAgIHJldHVybiBvbGRJdGVtLmludFZhbHVlKCkgPT0gbmV3SXRlbS5pbnRWYWx1ZSgpOwog"
+"ICAgICAgICAgICAgICAgICAgIH0KICAgICAgICAgICAgICAgIH0sIHR5cGVzLCBkZWZhdWx0UG9z"
+"KTsKICAgICAgICAgICAgICAgIGRpYWxvZy5zaG93KCk7CiAgICAgICAgICAgIH0KICAgICAgICB9"
+"KTsKICAgICAgICBmaW5kVmlld0J5SWQoUi5pZC5zaG93RmFzdFNlYXJjaCkuc2V0T25DbGlja0xp"
+"c3RlbmVyKG5ldyBWaWV3Lk9uQ2xpY2tMaXN0ZW5lcigpIHsKICAgICAgICAgICAgQE92ZXJyaWRl"
+"CiAgICAgICAgICAgIHB1YmxpYyB2b2lkIG9uQ2xpY2soVmlldyB2KSB7CiAgICAgICAgICAgICAg"
+"ICBGYXN0Q2xpY2tDaGVja1V0aWwuY2hlY2sodik7CiAgICAgICAgICAgICAgICBIYXdrLnB1dChI"
+"YXdrQ29uZmlnLkZBU1RfU0VBUkNIX01PREUsICFIYXdrLmdldChIYXdrQ29uZmlnLkZBU1RfU0VB"
+"UkNIX01PREUsIHRydWUpKTsKICAgICAgICAgICAgICAgIHR2RmFzdFNlYXJjaFRleHQuc2V0VGV4"
+"dChIYXdrLmdldChIYXdrQ29uZmlnLkZBU1RfU0VBUkNIX01PREUsIHRydWUpID8gIuW8gOWQryIg"
+"OiAi5YWz6ZetIik7CiAgICAgICAgICAgIH0KICAgICAgICB9KTsKICAgICAgICBmaW5kVmlld0J5"
+"SWQoUi5pZC5tM3U4QWQpLnNldE9uQ2xpY2tMaXN0ZW5lcihuZXcgVmlldy5PbkNsaWNrTGlzdGVu"
+"ZXIoKSB7CiAgICAgICAgICAgIEBPdmVycmlkZQogICAgICAgICAgICBwdWJsaWMgdm9pZCBvbkNs"
+"aWNrKFZpZXcgdikgewogICAgICAgICAgICAgICAgRmFzdENsaWNrQ2hlY2tVdGlsLmNoZWNrKHYp"
+"OwogICAgICAgICAgICAgICAgYm9vbGVhbiBpc19wdXJpZnk9SGF3ay5nZXQoSGF3a0NvbmZpZy5N"
+"M1U4X1BVUklGWSwgZmFsc2UpOwogICAgICAgICAgICAgICAgSGF3ay5wdXQoSGF3a0NvbmZpZy5N"
+"M1U4X1BVUklGWSwgIWlzX3B1cmlmeSk7CiAgICAgICAgICAgICAgICB0dm0zdThBZFRleHQuc2V0"
+"VGV4dCghaXNfcHVyaWZ5ID8gIuW8gOWQryIgOiAi5YWz6ZetIik7CiAgICAgICAgICAgIH0KICAg"
+"ICAgICB9KTsKICAgICAgICBmaW5kVmlld0J5SWQoUi5pZC5kYW5tdU9wZW4pLnNldE9uQ2xpY2tM"
+"aXN0ZW5lcihuZXcgVmlldy5PbkNsaWNrTGlzdGVuZXIoKSB7CiAgICAgICAgICAgIEBPdmVycmlk"
+"ZQogICAgICAgICAgICBwdWJsaWMgdm9pZCBvbkNsaWNrKFZpZXcgdikgewogICAgICAgICAgICAg"
+"ICAgRmFzdENsaWNrQ2hlY2tVdGlsLmNoZWNrKHYpOwogICAgICAgICAgICAgICAgYm9vbGVhbiBv"
+"cGVuID0gIURhbm11SGVscGVyLmlzT3BlbigpOwogICAgICAgICAgICAgICAgRGFubXVIZWxwZXIu"
+"c2V0T3BlbihvcGVuKTsKICAgICAgICAgICAgICAgIHR2RGFubXVPcGVuVGV4dC5zZXRUZXh0KG9w"
+"ZW4gPyAi5byA5ZCvIiA6ICLlhbPpl60iKTsKICAgICAgICAgICAgICAgIEV2ZW50QnVzLmdldERl"
+"ZmF1bHQoKS5wb3N0KG5ldyBSZWZyZXNoRXZlbnQoUmVmcmVzaEV2ZW50LlRZUEVfU0VUX0RBTk1V"
+"X1NFVFRJTkdTLCBvcGVuKSk7CiAgICAgICAgICAgIH0KICAgICAgICB9KTsKICAgICAgICBmaW5k"
+"Vmlld0J5SWQoUi5pZC5kYW5tdUFwaSkuc2V0T25DbGlja0xpc3RlbmVyKG5ldyBWaWV3Lk9uQ2xp"
+"Y2tMaXN0ZW5lcigpIHsKICAgICAgICAgICAgQE92ZXJyaWRlCiAgICAgICAgICAgIHB1YmxpYyB2"
+"b2lkIG9uQ2xpY2soVmlldyB2KSB7CiAgICAgICAgICAgICAgICBGYXN0Q2xpY2tDaGVja1V0aWwu"
+"Y2hlY2sodik7CiAgICAgICAgICAgICAgICBEYW5tdUFwaURpYWxvZyBkaWFsb2cgPSBuZXcgRGFu"
+"bXVBcGlEaWFsb2cobUFjdGl2aXR5KTsKICAgICAgICAgICAgICAgIGRpYWxvZy5zZXRPbkxpc3Rl"
+"bmVyKG5ldyBEYW5tdUFwaURpYWxvZy5Pbkxpc3RlbmVyKCkgewogICAgICAgICAgICAgICAgICAg"
+"IEBPdmVycmlkZQogICAgICAgICAgICAgICAgICAgIHB1YmxpYyB2b2lkIG9uQ2hhbmdlKFN0cmlu"
+"ZyBhcGkpIHsKICAgICAgICAgICAgICAgICAgICAgICAgcmVmcmVzaERhbm11QXBpVGV4dCgpOwog"
+"ICAgICAgICAgICAgICAgICAgIH0KICAgICAgICAgICAgICAgIH0pOwogICAgICAgICAgICAgICAg"
+"ZGlhbG9nLnNob3coKTsKICAgICAgICAgICAgfQogICAgICAgIH0pOwogICAgICAgIGZpbmRWaWV3"
+"QnlJZChSLmlkLmF1dG9Td2l0Y2hMaW5lKS5zZXRPbkNsaWNrTGlzdGVuZXIobmV3IFZpZXcuT25D"
+"bGlja0xpc3RlbmVyKCkgewogICAgICAgICAgICBAT3ZlcnJpZGUKICAgICAgICAgICAgcHVibGlj"
+"IHZvaWQgb25DbGljayhWaWV3IHYpIHsKICAgICAgICAgICAgICAgIEZhc3RDbGlja0NoZWNrVXRp"
+"bC5jaGVjayh2KTsKICAgICAgICAgICAgICAgIGJvb2xlYW4gZW5hYmxlID0gIUhhd2suZ2V0KEhh"
+"d2tDb25maWcuQVVUT19TV0lUQ0hfTElORSwgdHJ1ZSk7CiAgICAgICAgICAgICAgICBIYXdrLnB1"
+"dChIYXdrQ29uZmlnLkFVVE9fU1dJVENIX0xJTkUsIGVuYWJsZSk7CiAgICAgICAgICAgICAgICB0"
+"dkF1dG9Td2l0Y2hMaW5lVGV4dC5zZXRUZXh0KGVuYWJsZSA/ICLlvIDlkK8iIDogIuWFs+mXrSIp"
+"OwogICAgICAgICAgICB9CiAgICAgICAgfSk7CiAgICAgICAgZmluZFZpZXdCeUlkKFIuaWQubGxI"
+"b21lUmVjU3R5bGUpLnNldE9uQ2xpY2tMaXN0ZW5lcihuZXcgVmlldy5PbkNsaWNrTGlzdGVuZXIo"
+"KSB7CiAgICAgICAgICAgIEBPdmVycmlkZQogICAgICAgICAgICBwdWJsaWMgdm9pZCBvbkNsaWNr"
+"KFZpZXcgdikgewogICAgICAgICAgICAgICAgRmFzdENsaWNrQ2hlY2tVdGlsLmNoZWNrKHYpOwog"
+"ICAgICAgICAgICAgICAgSGF3ay5wdXQoSGF3a0NvbmZpZy5IT01FX1JFQ19TVFlMRSwgIUhhd2su"
+"Z2V0KEhhd2tDb25maWcuSE9NRV9SRUNfU1RZTEUsIGZhbHNlKSk7CiAgICAgICAgICAgICAgICB0"
+"dlJlY1N0eWxlVGV4dC5zZXRUZXh0KEhhd2suZ2V0KEhhd2tDb25maWcuSE9NRV9SRUNfU1RZTEUs"
+"IGZhbHNlKSA/ICLmmK8iIDogIuWQpiIpOwogICAgICAgICAgICB9CiAgICAgICAgfSk7CgogICAg"
+"ICAgIGZpbmRWaWV3QnlJZChSLmlkLmxsSGlzdG9yeU1lcmdlKS5zZXRPbkNsaWNrTGlzdGVuZXIo"
+"bmV3IFZpZXcuT25DbGlja0xpc3RlbmVyKCkgewogICAgICAgICAgICBAT3ZlcnJpZGUKICAgICAg"
+"ICAgICAgcHVibGljIHZvaWQgb25DbGljayhWaWV3IHYpIHsKICAgICAgICAgICAgICAgIEZhc3RD"
+"bGlja0NoZWNrVXRpbC5jaGVjayh2KTsKICAgICAgICAgICAgICAgIGJvb2xlYW4gaGlzdG9yeU1l"
+"cmdlID0gIUhhd2suZ2V0KEhhd2tDb25maWcuSElTVE9SWV9NRVJHRSwgZmFsc2UpOwogICAgICAg"
+"ICAgICAgICAgSGF3ay5wdXQoSGF3a0NvbmZpZy5ISVNUT1JZX01FUkdFLCBoaXN0b3J5TWVyZ2Up"
+"OwogICAgICAgICAgICAgICAgdHZIaXN0b3J5TWVyZ2Uuc2V0VGV4dChoaXN0b3J5TWVyZ2UgPyAi"
+"5byA5ZCvIiA6ICLlhbPpl60iKTsKICAgICAgICAgICAgfQogICAgICAgIH0pOwoKICAgICAgICAv"
+"L+S4i+asoei/m+WFpQogICAgICAgIGZpbmRWaWV3QnlJZChSLmlkLnR2SG9tZUxpdmUpLnNldE9u"
+"Q2xpY2tMaXN0ZW5lcihuZXcgVmlldy5PbkNsaWNrTGlzdGVuZXIoKSB7CiAgICAgICAgICAgIEBP"
+"dmVycmlkZQogICAgICAgICAgICBwdWJsaWMgdm9pZCBvbkNsaWNrKFZpZXcgdikgewogICAgICAg"
+"ICAgICAgICAgRmFzdENsaWNrQ2hlY2tVdGlsLmNoZWNrKHYpOwogICAgICAgICAgICAgICAgSGF3"
+"ay5wdXQoSGF3a0NvbmZpZy5ERUZBVUxUX0xPQURfTElWRSwgIUhhd2suZ2V0KEhhd2tDb25maWcu"
+"REVGQVVMVF9MT0FEX0xJVkUsIGZhbHNlKSk7CiAgICAgICAgICAgICAgICB0dkhvbWVEZWZhdWx0"
+"U2hvdy5zZXRUZXh0KEhhd2suZ2V0KEhhd2tDb25maWcuREVGQVVMVF9MT0FEX0xJVkUsIGZhbHNl"
+"KSA/ICLnm7Tmkq0iIDogIueCueaSrSIpOwogICAgICAgICAgICB9CiAgICAgICAgfSk7CgogICAg"
+"ICAgIGZpbmRWaWV3QnlJZChSLmlkLmxsSWprQ2FjaGVQbGF5KS5zZXRPbkNsaWNrTGlzdGVuZXIo"
+"KHZpZXcgLT4gb25DbGlja0lqa0NhY2hlUGxheSh2aWV3KSkpOwogICAgICAgIGZpbmRWaWV3QnlJ"
+"ZChSLmlkLmxsQ2xlYXJDYWNoZSkuc2V0T25DbGlja0xpc3RlbmVyKCh2aWV3IC0+IG9uQ2xpY2tD"
+"bGVhckNhY2hlKHZpZXcpKSk7CiAgICB9CgogICAgcHJpdmF0ZSB2b2lkIHJlc3RhcnRBcHBBZnRl"
+"ckNvbmZpZ0NoYW5nZWQoKSB7CiAgICAgICAgVG9hc3QubWFrZVRleHQobUNvbnRleHQsICLphY3n"
+"va7lt7LliIfmjaIs5Y2z5bCG6YeN5paw5Yqg6L29ISIsIFRvYXN0LkxFTkdUSF9TSE9SVCkuc2hv"
+"dygpOwogICAgICAgIGNsZWFyQ29uZmlnU3dpdGNoQ2FjaGUoKTsKICAgICAgICBuZXcgSGFuZGxl"
+"cigpLnBvc3REZWxheWVkKG5ldyBSdW5uYWJsZSgpIHsKICAgICAgICAgICAgQE92ZXJyaWRlCiAg"
+"ICAgICAgICAgIHB1YmxpYyB2b2lkIHJ1bigpIHsKICAgICAgICAgICAgICAgIGlmIChtQWN0aXZp"
+"dHkgIT0gbnVsbCAmJiAhbUFjdGl2aXR5LmlzRmluaXNoaW5nKCkpIHsKICAgICAgICAgICAgICAg"
+"ICAgICBtQWN0aXZpdHkub25CYWNrUHJlc3NlZCgpOwogICAgICAgICAgICAgICAgfQogICAgICAg"
+"ICAgICB9CiAgICAgICAgfSwgMjUwMCk7CiAgICB9CgogICAgcHJpdmF0ZSB2b2lkIGNsZWFyQ29u"
+"ZmlnU3dpdGNoQ2FjaGUoKSB7CiAgICAgICAgdHJ5IHsKICAgICAgICAgICAgU291cmNlVmlld01v"
+"ZGVsLmNsZWFyUnVudGltZUNhY2hlKCk7Ci8vICAgICAgICAgICAgRmlsZVV0aWxzLmNsZWFyU3Bp"
+"ZGVyQ2FjaGVGaWxlcygpOwogICAgICAgICAgICBMT0cuaSgiZWNoby1jbGVhci1jb25maWctc3dp"
+"dGNoLWNhY2hlIik7CiAgICAgICAgfSBjYXRjaCAoRXhjZXB0aW9uIGUpIHsKICAgICAgICAgICAg"
+"TE9HLmkoImVjaG8tY2xlYXItY29uZmlnLXN3aXRjaC1jYWNoZS1lcnJvcjoiICsgZS5nZXRNZXNz"
+"YWdlKCkpOwogICAgICAgICAgICBlLnByaW50U3RhY2tUcmFjZSgpOwogICAgICAgIH0KICAgIH0K"
+"CiAgICBwcml2YXRlIHZvaWQgcmVzdGFydEFwcEFmdGVyQ2FjaGVDbGVhcmVkKCkgewogICAgICAg"
+"IFRvYXN0Lm1ha2VUZXh0KG1Db250ZXh0LCAi57yT5a2Y5bey5riF56m6LOWNs+WwhuWbnuWIsOS4"
+"u+mhtSEiLCBUb2FzdC5MRU5HVEhfTE9ORykuc2hvdygpOwogICAgICAgIG5ldyBIYW5kbGVyKCku"
+"cG9zdERlbGF5ZWQobmV3IFJ1bm5hYmxlKCkgewogICAgICAgICAgICBAT3ZlcnJpZGUKICAgICAg"
+"ICAgICAgcHVibGljIHZvaWQgcnVuKCkgewogICAgICAgICAgICAgICAgcmVzdGFydEFwcCgpOwog"
+"ICAgICAgICAgICB9CiAgICAgICAgfSwgMjUwMCk7CiAgICB9CgogICAgcHJpdmF0ZSB2b2lkIHJl"
+"ZnJlc2hBcGlMaW5lVGV4dCgpIHsKICAgICAgICBpZiAodHZBcGlMaW5lID09IG51bGwpIHJldHVy"
+"bjsKICAgICAgICBBcnJheUxpc3Q8U3RyaW5nPiBhcGlMaW5lcyA9IEhhd2suZ2V0KEhhd2tDb25m"
+"aWcuQVBJX0xJTkVfTElTVCwgbmV3IEFycmF5TGlzdDxTdHJpbmc+KCkpOwogICAgICAgIFN0cmlu"
+"ZyBjdXJyZW50ID0gSGF3ay5nZXQoSGF3a0NvbmZpZy5BUElfVVJMLCAiIik7CiAgICAgICAgYm9v"
+"bGVhbiBzaG93TGluZSA9IEhpc3RvcnlIZWxwZXIuaXNBcGlMaW5lVXJsKGN1cnJlbnQpOwogICAg"
+"ICAgIGlmIChsbEFwaUxpbmUgIT0gbnVsbCkgewogICAgICAgICAgICBsbEFwaUxpbmUuc2V0Vmlz"
+"aWJpbGl0eShzaG93TGluZSA/IFZpZXcuVklTSUJMRSA6IFZpZXcuR09ORSk7CiAgICAgICAgfQog"
+"ICAgICAgIHVwZGF0ZUFwaVJvd1dlaWdodChzaG93TGluZSk7CiAgICAgICAgU3RyaW5nIGxpbmVO"
+"YW1lID0gIiI7CiAgICAgICAgaWYgKHNob3dMaW5lKSB7CiAgICAgICAgICAgIGZvciAoU3RyaW5n"
+"IGFwaUxpbmUgOiBhcGlMaW5lcykgewogICAgICAgICAgICAgICAgaWYgKGN1cnJlbnQuZXF1YWxz"
+"KEhpc3RvcnlIZWxwZXIuZ2V0QXBpTGluZVVybChhcGlMaW5lKSkpIHsKICAgICAgICAgICAgICAg"
+"ICAgICBsaW5lTmFtZSA9IEhpc3RvcnlIZWxwZXIuZ2V0QXBpTGluZU5hbWUoYXBpTGluZSk7CiAg"
+"ICAgICAgICAgICAgICAgICAgYnJlYWs7CiAgICAgICAgICAgICAgICB9CiAgICAgICAgICAgIH0K"
+"ICAgICAgICB9CiAgICAgICAgdHZBcGlMaW5lLnNldFRleHQobGluZU5hbWUpOwogICAgfQoKICAg"
+"IHByaXZhdGUgdm9pZCByZWZyZXNoRGFubXVBcGlUZXh0KCkgewogICAgICAgIGlmICh0dkRhbm11"
+"QXBpVGV4dCA9PSBudWxsKSByZXR1cm47CiAgICAgICAgaWYgKERhbm1ha3VBcGkuaXNVc2VEZWZh"
+"dWx0KCkpIHsKICAgICAgICAgICAgdHZEYW5tdUFwaVRleHQuc2V0VGV4dCgi6buY6K6kIik7CiAg"
+"ICAgICAgICAgIHJldHVybjsKICAgICAgICB9CiAgICAgICAgU3RyaW5nIGN1c3RvbSA9IEhhd2su"
+"Z2V0KEhhd2tDb25maWcuREFOTVVfQVBJLCAiIik7CiAgICAgICAgaWYgKCFjdXN0b20uaXNFbXB0"
+"eSgpKSB7CiAgICAgICAgICAgIHR2RGFubXVBcGlUZXh0LnNldFRleHQoIuiHquWumuS5iSIpOwog"
+"ICAgICAgICAgICByZXR1cm47CiAgICAgICAgfQogICAgICAgIFN0cmluZyBjb25maWcgPSBBcGlD"
+"b25maWcuZ2V0KCkuZ2V0RGFubWFrdSgpOwogICAgICAgIHR2RGFubXVBcGlUZXh0LnNldFRleHQo"
+"Y29uZmlnLmlzRW1wdHkoKSA/ICLpu5jorqQiIDogIuaOpeWPoyIpOwogICAgfQoKICAgIHByaXZh"
+"dGUgdm9pZCB1cGRhdGVBcGlSb3dXZWlnaHQoYm9vbGVhbiBzaG93TGluZSkgewogICAgICAgIGlm"
+"IChsbEFwaSA9PSBudWxsKSByZXR1cm47CiAgICAgICAgTGluZWFyTGF5b3V0LkxheW91dFBhcmFt"
+"cyBwYXJhbXMgPSAoTGluZWFyTGF5b3V0LkxheW91dFBhcmFtcykgbGxBcGkuZ2V0TGF5b3V0UGFy"
+"YW1zKCk7CiAgICAgICAgcGFyYW1zLndlaWdodCA9IHNob3dMaW5lID8gMS4wZiA6IDMuMDhmOwog"
+"ICAgICAgIGxsQXBpLnNldExheW91dFBhcmFtcyhwYXJhbXMpOwogICAgICAgIGlmIChsbEFwaUhp"
+"c3RvcnkgIT0gbnVsbCkgewogICAgICAgICAgICBMaW5lYXJMYXlvdXQuTGF5b3V0UGFyYW1zIGhp"
+"c3RvcnlQYXJhbXMgPSAoTGluZWFyTGF5b3V0LkxheW91dFBhcmFtcykgbGxBcGlIaXN0b3J5Lmdl"
+"dExheW91dFBhcmFtcygpOwogICAgICAgICAgICBpbnQgbWFyZ2luID0gc2hvd0xpbmUgPyBnZXRS"
+"ZXNvdXJjZXMoKS5nZXREaW1lbnNpb25QaXhlbFNpemUoUi5kaW1lbi52c181KSA6IDA7CiAgICAg"
+"ICAgICAgIGhpc3RvcnlQYXJhbXMucmlnaHRNYXJnaW4gPSBtYXJnaW47CiAgICAgICAgICAgIGhp"
+"c3RvcnlQYXJhbXMuc2V0TWFyZ2luRW5kKG1hcmdpbik7CiAgICAgICAgICAgIGxsQXBpSGlzdG9y"
+"eS5zZXRMYXlvdXRQYXJhbXMoaGlzdG9yeVBhcmFtcyk7CiAgICAgICAgfQogICAgfQoKICAgIHBy"
+"aXZhdGUgdm9pZCByZXN0YXJ0QXBwKCkgewogICAgICAgIGlmIChtQ29udGV4dCA9PSBudWxsKSBy"
+"ZXR1cm47CiAgICAgICAgSW50ZW50IGludGVudCA9IG1Db250ZXh0LmdldFBhY2thZ2VNYW5hZ2Vy"
+"KCkuZ2V0TGF1bmNoSW50ZW50Rm9yUGFja2FnZShtQ29udGV4dC5nZXRQYWNrYWdlTmFtZSgpKTsK"
+"ICAgICAgICBpZiAoaW50ZW50ICE9IG51bGwpIHsKICAgICAgICAgICAgaW50ZW50LmFkZEZsYWdz"
+"KEludGVudC5GTEFHX0FDVElWSVRZX0NMRUFSX1RPUCk7CiAgICAgICAgICAgIHN0YXJ0QWN0aXZp"
+"dHkoaW50ZW50KTsKICAgICAgICAgICAgU3lzdGVtLmV4aXQoMCk7CiAgICAgICAgfQogICAgfQoK"
+"ICAgIHByaXZhdGUgdm9pZCBvbkNsaWNrSWprQ2FjaGVQbGF5KFZpZXcgdikgewogICAgICAgIEZh"
+"c3RDbGlja0NoZWNrVXRpbC5jaGVjayh2KTsKICAgICAgICBIYXdrLnB1dChIYXdrQ29uZmlnLklK"
+"S19DQUNIRV9QTEFZLCAhSGF3ay5nZXQoSGF3a0NvbmZpZy5JSktfQ0FDSEVfUExBWSwgZmFsc2Up"
+"KTsKICAgICAgICB0dklqa0NhY2hlUGxheS5zZXRUZXh0KEhhd2suZ2V0KEhhd2tDb25maWcuSUpL"
+"X0NBQ0hFX1BMQVksIGZhbHNlKSA/ICLlvIDlkK8iIDogIuWFs+mXrSIpOwogICAgfQoKICAgIHBy"
+"aXZhdGUgdm9pZCBvcGVuTG9jYWxDb25maWcoYm9vbGVhbiBsaXZlKSB7CiAgICAgICAgc2VsZWN0"
+"TG9jYWxMaXZlID0gbGl2ZTsKICAgICAgICBpZiAoIVhYUGVybWlzc2lvbnMuaXNHcmFudGVkKG1D"
+"b250ZXh0LCBQZXJtaXNzaW9uLkdyb3VwLlNUT1JBR0UpKSB7CiAgICAgICAgICAgIFRvYXN0Lm1h"
+"a2VUZXh0KGdldENvbnRleHQoKSwgIuivt+mAieaLqeaWh+S7tuWJjemcgOimgeWFiOaOiOS6iOWt"
+"mOWCqOadg+mZkCIsIFRvYXN0LkxFTkdUSF9TSE9SVCkuc2hvdygpOwogICAgICAgICAgICBYWFBl"
+"cm1pc3Npb25zLndpdGgobUFjdGl2aXR5KQogICAgICAgICAgICAgICAgICAgIC5wZXJtaXNzaW9u"
+"KFBlcm1pc3Npb24uR3JvdXAuU1RPUkFHRSkKICAgICAgICAgICAgICAgICAgICAucmVxdWVzdChu"
+"ZXcgT25QZXJtaXNzaW9uQ2FsbGJhY2soKSB7CiAgICAgICAgICAgICAgICAgICAgICAgIEBPdmVy"
+"cmlkZQogICAgICAgICAgICAgICAgICAgICAgICBwdWJsaWMgdm9pZCBvbkdyYW50ZWQoTGlzdDxT"
+"dHJpbmc+IHBlcm1pc3Npb25zLCBib29sZWFuIGFsbCkgewogICAgICAgICAgICAgICAgICAgICAg"
+"ICAgICAgaWYgKGFsbCkgewogICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgIFRvYXN0Lm1h"
+"a2VUZXh0KGdldENvbnRleHQoKSwgIuW3suiOt+W+l+WtmOWCqOadg+mZkCIsIFRvYXN0LkxFTkdU"
+"SF9TSE9SVCkuc2hvdygpOwogICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgIG9wZW5Mb2Nh"
+"bEZpbGVBY3Rpdml0eShzZWxlY3RMb2NhbExpdmUpOwogICAgICAgICAgICAgICAgICAgICAgICAg"
+"ICAgfQogICAgICAgICAgICAgICAgICAgICAgICB9CgogICAgICAgICAgICAgICAgICAgICAgICBA"
+"T3ZlcnJpZGUKICAgICAgICAgICAgICAgICAgICAgICAgcHVibGljIHZvaWQgb25EZW5pZWQoTGlz"
+"dDxTdHJpbmc+IHBlcm1pc3Npb25zLCBib29sZWFuIG5ldmVyKSB7CiAgICAgICAgICAgICAgICAg"
+"ICAgICAgICAgICBpZiAobmV2ZXIpIHsKICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICBU"
+"b2FzdC5tYWtlVGV4dChnZXRDb250ZXh0KCksICLojrflj5blrZjlgqjmnYPpmZDlpLHotKUs6K+3"
+"5Zyo57O757uf6K6+572u5Lit5byA5ZCvIiwgVG9hc3QuTEVOR1RIX1NIT1JUKS5zaG93KCk7CiAg"
+"ICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgWFhQZXJtaXNzaW9ucy5zdGFydFBlcm1pc3Np"
+"b25BY3Rpdml0eShtQWN0aXZpdHksIHBlcm1pc3Npb25zKTsKICAgICAgICAgICAgICAgICAgICAg"
+"ICAgICAgIH0gZWxzZSB7CiAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgVG9hc3QubWFr"
+"ZVRleHQoZ2V0Q29udGV4dCgpLCAi6I635Y+W5a2Y5YKo5p2D6ZmQ5aSx6LSlIiwgVG9hc3QuTEVO"
+"R1RIX1NIT1JUKS5zaG93KCk7CiAgICAgICAgICAgICAgICAgICAgICAgICAgICB9CiAgICAgICAg"
+"ICAgICAgICAgICAgICAgIH0KICAgICAgICAgICAgICAgICAgICB9KTsKICAgICAgICAgICAgcmV0"
+"dXJuOwogICAgICAgIH0KICAgICAgICBvcGVuTG9jYWxGaWxlQWN0aXZpdHkobGl2ZSk7CiAgICB9"
+"CgogICAgcHJpdmF0ZSB2b2lkIG9wZW5Mb2NhbEZpbGVBY3Rpdml0eShib29sZWFuIGxpdmUpIHsK"
+"ICAgICAgICBJbnRlbnQgaW50ZW50ID0gbmV3IEludGVudChtQ29udGV4dCwgTG9jYWxGaWxlQWN0"
+"aXZpdHkuY2xhc3MpOwogICAgICAgIGludGVudC5wdXRFeHRyYShMb2NhbEZpbGVBY3Rpdml0eS5F"
+"WFRSQV9MSVZFLCBsaXZlKTsKICAgICAgICBzdGFydEFjdGl2aXR5Rm9yUmVzdWx0KGludGVudCwg"
+"UkVRVUVTVF9MT0NBTF9DT05GSUcpOwogICAgfQoKICAgIEBPdmVycmlkZQogICAgcHVibGljIHZv"
+"aWQgb25BY3Rpdml0eVJlc3VsdChpbnQgcmVxdWVzdENvZGUsIGludCByZXN1bHRDb2RlLCBJbnRl"
+"bnQgZGF0YSkgewogICAgICAgIHN1cGVyLm9uQWN0aXZpdHlSZXN1bHQocmVxdWVzdENvZGUsIHJl"
+"c3VsdENvZGUsIGRhdGEpOwogICAgICAgIGlmIChyZXF1ZXN0Q29kZSAhPSBSRVFVRVNUX0xPQ0FM"
+"X0NPTkZJRyB8fCByZXN1bHRDb2RlICE9IGFuZHJvaWQuYXBwLkFjdGl2aXR5LlJFU1VMVF9PSyB8"
+"fCBkYXRhID09IG51bGwgfHwgZGF0YS5nZXREYXRhKCkgPT0gbnVsbCkgewogICAgICAgICAgICBy"
+"ZXR1cm47CiAgICAgICAgfQogICAgICAgIFN0cmluZyBhcGkgPSBsb2NhbENvbmZpZ1RvQXBpKGRh"
+"dGEuZ2V0RGF0YSgpKTsKICAgICAgICBpZiAoYXBpID09IG51bGwgfHwgYXBpLmlzRW1wdHkoKSkg"
+"ewogICAgICAgICAgICBUb2FzdC5tYWtlVGV4dChnZXRDb250ZXh0KCksICLor7vlj5bmnKzlnLDp"
+"hY3nva7lpLHotKUiLCBUb2FzdC5MRU5HVEhfU0hPUlQpLnNob3coKTsKICAgICAgICAgICAgcmV0"
+"dXJuOwogICAgICAgIH0KICAgICAgICBpZiAoYXBpRGlhbG9nICE9IG51bGwpIHsKICAgICAgICAg"
+"ICAgYXBpRGlhbG9nLnNldExvY2FsQXBpKGFwaSwgc2VsZWN0TG9jYWxMaXZlKTsKICAgICAgICB9"
+"CiAgICB9CgogICAgcHJpdmF0ZSBTdHJpbmcgbG9jYWxDb25maWdUb0FwaShVcmkgdXJpKSB7CiAg"
+"ICAgICAgU3RyaW5nIHBhdGggPSBnZXRQYXRoRnJvbVVyaSh1cmkpOwogICAgICAgIGlmIChwYXRo"
+"ID09IG51bGwgfHwgcGF0aC5pc0VtcHR5KCkpIHsKICAgICAgICAgICAgcGF0aCA9IGNvcHlVcmlU"
+"b0xvY2FsQ29uZmlnKHVyaSk7CiAgICAgICAgfQogICAgICAgIGlmIChwYXRoID09IG51bGwgfHwg"
+"cGF0aC5pc0VtcHR5KCkpIHsKICAgICAgICAgICAgcmV0dXJuICIiOwogICAgICAgIH0KICAgICAg"
+"ICBTdHJpbmcgc3RvcmFnZVJvb3QgPSBFbnZpcm9ubWVudC5nZXRFeHRlcm5hbFN0b3JhZ2VEaXJl"
+"Y3RvcnkoKS5nZXRBYnNvbHV0ZVBhdGgoKTsKICAgICAgICBpZiAocGF0aC5zdGFydHNXaXRoKHN0"
+"b3JhZ2VSb290KSkgewogICAgICAgICAgICByZXR1cm4gImNsYW46Ly9sb2NhbGhvc3QvIiArIHBh"
+"dGguc3Vic3RyaW5nKHN0b3JhZ2VSb290Lmxlbmd0aCgpKS5yZXBsYWNlRmlyc3QoIl4vKyIsICIi"
+"KTsKICAgICAgICB9CiAgICAgICAgcGF0aCA9IGNvcHlVcmlUb0xvY2FsQ29uZmlnKHVyaSk7CiAg"
+"ICAgICAgaWYgKHBhdGggIT0gbnVsbCAmJiBwYXRoLnN0YXJ0c1dpdGgoc3RvcmFnZVJvb3QpKSB7"
+"CiAgICAgICAgICAgIHJldHVybiAiY2xhbjovL2xvY2FsaG9zdC8iICsgcGF0aC5zdWJzdHJpbmco"
+"c3RvcmFnZVJvb3QubGVuZ3RoKCkpLnJlcGxhY2VGaXJzdCgiXi8rIiwgIiIpOwogICAgICAgIH0K"
+"ICAgICAgICByZXR1cm4gIiI7CiAgICB9CgogICAgcHJpdmF0ZSBTdHJpbmcgZ2V0UGF0aEZyb21V"
+"cmkoVXJpIHVyaSkgewogICAgICAgIHRyeSB7CiAgICAgICAgICAgIGlmICgiZmlsZSIuZXF1YWxz"
+"SWdub3JlQ2FzZSh1cmkuZ2V0U2NoZW1lKCkpKSB7CiAgICAgICAgICAgICAgICByZXR1cm4gdXJp"
+"LmdldFBhdGgoKTsKICAgICAgICAgICAgfQogICAgICAgICAgICBpZiAoRG9jdW1lbnRzQ29udHJh"
+"Y3QuaXNEb2N1bWVudFVyaShtQ29udGV4dCwgdXJpKSkgewogICAgICAgICAgICAgICAgU3RyaW5n"
+"IGRvY0lkID0gRG9jdW1lbnRzQ29udHJhY3QuZ2V0RG9jdW1lbnRJZCh1cmkpOwogICAgICAgICAg"
+"ICAgICAgaWYgKCJjb20uYW5kcm9pZC5leHRlcm5hbHN0b3JhZ2UuZG9jdW1lbnRzIi5lcXVhbHMo"
+"dXJpLmdldEF1dGhvcml0eSgpKSkgewogICAgICAgICAgICAgICAgICAgIFN0cmluZ1tdIHNwbGl0"
+"ID0gZG9jSWQuc3BsaXQoIjoiKTsKICAgICAgICAgICAgICAgICAgICBpZiAoc3BsaXQubGVuZ3Ro"
+"ID4gMSAmJiAicHJpbWFyeSIuZXF1YWxzSWdub3JlQ2FzZShzcGxpdFswXSkpIHsKICAgICAgICAg"
+"ICAgICAgICAgICAgICAgcmV0dXJuIEVudmlyb25tZW50LmdldEV4dGVybmFsU3RvcmFnZURpcmVj"
+"dG9yeSgpLmdldEFic29sdXRlUGF0aCgpICsgIi8iICsgc3BsaXRbMV07CiAgICAgICAgICAgICAg"
+"ICAgICAgfQogICAgICAgICAgICAgICAgfQogICAgICAgICAgICAgICAgaWYgKCJjb20uYW5kcm9p"
+"ZC5wcm92aWRlcnMuZG93bmxvYWRzLmRvY3VtZW50cyIuZXF1YWxzKHVyaS5nZXRBdXRob3JpdHko"
+"KSkgJiYgZG9jSWQuc3RhcnRzV2l0aCgicmF3OiIpKSB7CiAgICAgICAgICAgICAgICAgICAgcmV0"
+"dXJuIGRvY0lkLnN1YnN0cmluZyg0KTsKICAgICAgICAgICAgICAgIH0KICAgICAgICAgICAgfQog"
+"ICAgICAgIH0gY2F0Y2ggKFRocm93YWJsZSBpZ25vcmVkKSB7CiAgICAgICAgfQogICAgICAgIHJl"
+"dHVybiBudWxsOwogICAgfQoKICAgIHByaXZhdGUgU3RyaW5nIGNvcHlVcmlUb0xvY2FsQ29uZmln"
+"KFVyaSB1cmkpIHsKICAgICAgICBJbnB1dFN0cmVhbSBpbnB1dCA9IG51bGw7CiAgICAgICAgRmls"
+"ZU91dHB1dFN0cmVhbSBvdXRwdXQgPSBudWxsOwogICAgICAgIHRyeSB7CiAgICAgICAgICAgIGlu"
+"cHV0ID0gbUNvbnRleHQuZ2V0Q29udGVudFJlc29sdmVyKCkub3BlbklucHV0U3RyZWFtKHVyaSk7"
+"CiAgICAgICAgICAgIGlmIChpbnB1dCA9PSBudWxsKSByZXR1cm4gIiI7CiAgICAgICAgICAgIEZp"
+"bGUgZGlyID0gbmV3IEZpbGUoRmlsZVV0aWxzLmdldEV4dGVybmFsQ2FjaGVQYXRoKCksICJjb25m"
+"aWciKTsKICAgICAgICAgICAgaWYgKCFkaXIuZXhpc3RzKCkpIGRpci5ta2RpcnMoKTsKICAgICAg"
+"ICAgICAgRmlsZSBmaWxlID0gbmV3IEZpbGUoZGlyLCBnZXREaXNwbGF5TmFtZSh1cmkpKTsKICAg"
+"ICAgICAgICAgb3V0cHV0ID0gbmV3IEZpbGVPdXRwdXRTdHJlYW0oZmlsZSk7CiAgICAgICAgICAg"
+"IGJ5dGVbXSBidWZmZXIgPSBuZXcgYnl0ZVs4MTkyXTsKICAgICAgICAgICAgaW50IGxlbmd0aDsK"
+"ICAgICAgICAgICAgd2hpbGUgKChsZW5ndGggPSBpbnB1dC5yZWFkKGJ1ZmZlcikpICE9IC0xKSB7"
+"CiAgICAgICAgICAgICAgICBvdXRwdXQud3JpdGUoYnVmZmVyLCAwLCBsZW5ndGgpOwogICAgICAg"
+"ICAgICB9CiAgICAgICAgICAgIHJldHVybiBmaWxlLmdldEFic29sdXRlUGF0aCgpOwogICAgICAg"
+"IH0gY2F0Y2ggKFRocm93YWJsZSB0aCkgewogICAgICAgICAgICB0aC5wcmludFN0YWNrVHJhY2Uo"
+"KTsKICAgICAgICAgICAgcmV0dXJuICIiOwogICAgICAgIH0gZmluYWxseSB7CiAgICAgICAgICAg"
+"IHRyeSB7CiAgICAgICAgICAgICAgICBpZiAob3V0cHV0ICE9IG51bGwpIG91dHB1dC5jbG9zZSgp"
+"OwogICAgICAgICAgICB9IGNhdGNoIChUaHJvd2FibGUgaWdub3JlZCkgewogICAgICAgICAgICB9"
+"CiAgICAgICAgICAgIHRyeSB7CiAgICAgICAgICAgICAgICBpZiAoaW5wdXQgIT0gbnVsbCkgaW5w"
+"dXQuY2xvc2UoKTsKICAgICAgICAgICAgfSBjYXRjaCAoVGhyb3dhYmxlIGlnbm9yZWQpIHsKICAg"
+"ICAgICAgICAgfQogICAgICAgIH0KICAgIH0KCiAgICBwcml2YXRlIFN0cmluZyBnZXREaXNwbGF5"
+"TmFtZShVcmkgdXJpKSB7CiAgICAgICAgU3RyaW5nIG5hbWUgPSAibG9jYWxfY29uZmlnLmpzb24i"
+"OwogICAgICAgIEN1cnNvciBjdXJzb3IgPSBudWxsOwogICAgICAgIHRyeSB7CiAgICAgICAgICAg"
+"IGN1cnNvciA9IG1Db250ZXh0LmdldENvbnRlbnRSZXNvbHZlcigpLnF1ZXJ5KHVyaSwgbnVsbCwg"
+"bnVsbCwgbnVsbCwgbnVsbCk7CiAgICAgICAgICAgIGlmIChjdXJzb3IgIT0gbnVsbCAmJiBjdXJz"
+"b3IubW92ZVRvRmlyc3QoKSkgewogICAgICAgICAgICAgICAgaW50IGluZGV4ID0gY3Vyc29yLmdl"
+"dENvbHVtbkluZGV4KE9wZW5hYmxlQ29sdW1ucy5ESVNQTEFZX05BTUUpOwogICAgICAgICAgICAg"
+"ICAgaWYgKGluZGV4ID49IDApIHsKICAgICAgICAgICAgICAgICAgICBTdHJpbmcgZGlzcGxheU5h"
+"bWUgPSBjdXJzb3IuZ2V0U3RyaW5nKGluZGV4KTsKICAgICAgICAgICAgICAgICAgICBpZiAoZGlz"
+"cGxheU5hbWUgIT0gbnVsbCAmJiAhZGlzcGxheU5hbWUuaXNFbXB0eSgpKSB7CiAgICAgICAgICAg"
+"ICAgICAgICAgICAgIG5hbWUgPSBkaXNwbGF5TmFtZTsKICAgICAgICAgICAgICAgICAgICB9CiAg"
+"ICAgICAgICAgICAgICB9CiAgICAgICAgICAgIH0KICAgICAgICB9IGNhdGNoIChUaHJvd2FibGUg"
+"aWdub3JlZCkgewogICAgICAgIH0gZmluYWxseSB7CiAgICAgICAgICAgIGlmIChjdXJzb3IgIT0g"
+"bnVsbCkgY3Vyc29yLmNsb3NlKCk7CiAgICAgICAgfQogICAgICAgIHJldHVybiBuYW1lOwogICAg"
+"fQoKICAgIHByaXZhdGUgdm9pZCBvbkNsaWNrQ2xlYXJDYWNoZShWaWV3IHYpIHsKICAgICAgICBG"
+"YXN0Q2xpY2tDaGVja1V0aWwuY2hlY2sodik7CiAgICAgICAgU3RyaW5nIGNhY2hlUGF0aCA9IEZp"
+"bGVVdGlscy5nZXRDYWNoZVBhdGgoKTsKICAgICAgICBGaWxlIGNhY2hlRGlyID0gbmV3IEZpbGUo"
+"Y2FjaGVQYXRoKTsKICAgICAgICBuZXcgVGhyZWFkKCgpIC0+IHsKICAgICAgICAgICAgdHJ5IHsK"
+"ICAgICAgICAgICAgICAgIEFwaUNvbmZpZy5nZXQoKS5jbGVhclNwaWRlckNhY2hlKCk7CiAgICAg"
+"ICAgICAgICAgICBpZihjYWNoZURpci5leGlzdHMoKSlGaWxlVXRpbHMuY2xlYW5EaXJlY3Rvcnko"
+"Y2FjaGVEaXIpOwogICAgICAgICAgICAgICAgRmlsZVV0aWxzLmNsZWFyU3BpZGVyQ2FjaGVGaWxl"
+"cygpOwogICAgICAgICAgICB9IGNhdGNoIChFeGNlcHRpb24gZSkgewogICAgICAgICAgICAgICAg"
+"ZS5wcmludFN0YWNrVHJhY2UoKTsKICAgICAgICAgICAgfSBmaW5hbGx5IHsKICAgICAgICAgICAg"
+"ICAgIGlmIChtQWN0aXZpdHkgIT0gbnVsbCkgewogICAgICAgICAgICAgICAgICAgIG1BY3Rpdml0"
+"eS5ydW5PblVpVGhyZWFkKG5ldyBSdW5uYWJsZSgpIHsKICAgICAgICAgICAgICAgICAgICAgICAg"
+"QE92ZXJyaWRlCiAgICAgICAgICAgICAgICAgICAgICAgIHB1YmxpYyB2b2lkIHJ1bigpIHsKICAg"
+"ICAgICAgICAgICAgICAgICAgICAgICAgIHJlc3RhcnRBcHBBZnRlckNhY2hlQ2xlYXJlZCgpOwog"
+"ICAgICAgICAgICAgICAgICAgICAgICB9CiAgICAgICAgICAgICAgICAgICAgfSk7CiAgICAgICAg"
+"ICAgICAgICB9CiAgICAgICAgICAgIH0KICAgICAgICB9KS5zdGFydCgpOwogICAgfQoKICAgIHB1"
+"YmxpYyBzdGF0aWMgU2VhcmNoUmVtb3RlVHZEaWFsb2cgbG9hZGluZ1NlYXJjaFJlbW90ZVR2RGlh"
+"bG9nOwogICAgcHVibGljIHN0YXRpYyBMaXN0PFN0cmluZz4gcmVtb3RlVHZIb3N0TGlzdDsKICAg"
+"IHB1YmxpYyBzdGF0aWMgYm9vbGVhbiBmb3VuZFJlbW90ZVR2OwoKICAgIEBPdmVycmlkZQogICAg"
+"cHVibGljIHZvaWQgb25EZXN0cm95VmlldygpIHsKICAgICAgICBzdXBlci5vbkRlc3Ryb3lWaWV3"
+"KCk7CiAgICAgICAgU2V0dGluZ0FjdGl2aXR5LmNhbGxiYWNrID0gbnVsbDsKICAgIH0KCiAgICBT"
+"dHJpbmcgZ2V0SG9tZVJlY05hbWUoaW50IHR5cGUpIHsKICAgICAgICBpZiAodHlwZSA9PSAxKSB7"
+"CiAgICAgICAgICAgIHJldHVybiAi56uZ54K55o6o6I2QIjsKICAgICAgICB9IGVsc2UgaWYgKHR5"
+"cGUgPT0gMikgewogICAgICAgICAgICByZXR1cm4gIuingueci+WOhuWPsiI7CiAgICAgICAgfSBl"
+"bHNlIHsKICAgICAgICAgICAgcmV0dXJuICLosYbnk6Png63mkq0iOwogICAgICAgIH0KICAgIH0K"
+"CiAgICBTdHJpbmcgZ2V0U2VhcmNoVmlldyhpbnQgdHlwZSkgewogICAgICAgIGlmICh0eXBlID09"
+"IDApIHsKICAgICAgICAgICAgcmV0dXJuICLmloflrZfliJfooagiOwogICAgICAgIH0gZWxzZSB7"
+"CiAgICAgICAgICAgIHJldHVybiAi57yp55Wl5Zu+IjsKICAgICAgICB9CiAgICB9Cn0K"
+)
+
+
+def apply_auto_hop_source():
+    """U182：首页源拿不到分类时，自动跳到列表里的下一个源（每进程最多 3 次）。"""
+    p = jp('app/src/main/java/com/github/tvbox/osc/viewmodel/SourceViewModel.java')
+    t = read_text(p)
+    anchor = 'public class SourceViewModel extends ViewModel {'
+    add = anchor + '\n\n    // tk：U182 自动跳源\n    private static final java.util.HashSet<String> tkBadSortKeys = new java.util.HashSet<>();\n    private static int tkAutoHop = 0;'
+    if 'tkBadSortKeys' not in t:
+        assert t.count(anchor) == 1, 'SourceViewModel 类头锚点不唯一'
+        t = t.replace(anchor, add, 1)
+        log('  + 自动跳源字段')
+    JAVA = """
+    // tk：U182 —— 当前首页源分类为空，就按源列表顺序往后跳，最多 3 次
+    public void tkHopNextSource() {
+        try {
+            if (tkAutoHop >= 12) return;   // tk：U183 上限放宽到 12（订阅里可能连排好几条公告源）
+            String curKey = ApiConfig.get().getHomeSourceBean() == null ? "" : ApiConfig.get().getHomeSourceBean().getKey();
+            if (curKey != null && !curKey.isEmpty()) tkBadSortKeys.add(curKey);
+            java.util.List<SourceBean> all = ApiConfig.get().getSourceBeanList();
+            if (all == null || all.isEmpty()) return;
+            int idx = -1;
+            for (int i = 0; i < all.size(); i++) {
+                if (all.get(i) != null && curKey != null && curKey.equals(all.get(i).getKey())) { idx = i; break; }
+            }
+            for (int s = 1; s <= all.size(); s++) {
+                SourceBean nxt = all.get((idx + s + all.size()) % all.size());
+                if (nxt == null) continue;
+                if (tkBadSortKeys.contains(nxt.getKey())) continue;
+                tkAutoHop++;
+                ApiConfig.get().setSourceBean(nxt);
+                LOG.i("tk--auto-hop-source-->" + nxt.getKey() + "/" + nxt.getName());
+                org.greenrobot.eventbus.EventBus.getDefault().post(new com.github.tvbox.osc.event.RefreshEvent(com.github.tvbox.osc.event.RefreshEvent.TYPE_HOME_SOURCE_CHANGE));
+                return;
+            }
+        } catch (Throwable th) {
+            th.printStackTrace();
+        }
+    }
+"""
+
+    a = '    private void postSortResult('
+    if 'tkHopNextSource' not in t:
+        assert t.count(a) == 1, 'postSortResult 锚点不唯一'
+        t = t.replace(a, JAVA + '\n' + a, 1)
+        log('  + tkHopNextSource()')
+    write_text(p, t)
+    p2 = jp('app/src/main/java/com/github/tvbox/osc/ui/activity/HomeActivity.java')
+    t2 = read_text(p2)
+    a2 = '                    tvName.setText(tkNm + " · 分类" + tkCls + "/内容" + tkLst + "/L" + tkLen + ((tkErr == null || tkErr.isEmpty()) ? "" : "/" + tkErr));'
+    b2 = a2 + '\n                    sourceViewModel.tkHopNextSource();   // tk：U182 空分类自动换到下一个源'
+    if 'tkHopNextSource' not in t2:
+        assert t2.count(a2) == 1, '诊断行 tail 锚点未命中'
+        t2 = t2.replace(a2, b2, 1)
+        log('  + 首页空分类时自动跳源')
+    write_text(p2, t2)
+
+
+def apply_sort_rawlen_diag():
+    """U181：分类为空时，把「接口到底回了多长内容 / 有没有抛异常」显示出来，一次定性。"""
+    p = jp('app/src/main/java/com/github/tvbox/osc/viewmodel/SourceViewModel.java')
+    t = read_text(p)
+
+    if 'public static volatile int tkSortLen' not in t:
+        anchor = 'public class SourceViewModel extends ViewModel {'
+        add = anchor + '\n\n    // tk：U181 诊断 —— 首页接口的原始返回长度与异常名\n    public static volatile int tkSortLen = -1;\n    public static volatile String tkSortErr = "";'
+        assert t.count(anchor) == 1, 'SourceViewModel 类头锚点不唯一'
+        t = t.replace(anchor, add, 1)
+        log('  + SourceViewModel 诊断字段')
+
+    a1 = '                            Spider sp = ApiConfig.get().getCSP(sourceBean);'
+    b1 = a1 + '\n                            if (sp == null) throw new IllegalStateException("jarnull");'
+    if 'throw new IllegalStateException("jarnull")' not in t:
+        assert t.count(a1) >= 1, 'getCSP 锚点缺失'
+        t = t.replace(a1, b1, 1)
+        log('  + type3：jar 空对象改为抛 jarnull')
+
+    a2 = '                            String json = sp.homeContent(true);'
+    b2 = a2 + '\n                            tkSortLen = json == null ? -1 : json.length();\n                            tkSortErr = "";'
+    if 'tkSortLen = json == null' not in t:
+        assert t.count(a2) >= 1, 'homeContent 锚点缺失'
+        t = t.replace(a2, b2, 1)
+        log('  + type3：记录原始返回长度')
+
+    a3 = '                        LOG.i("echo--getSort-timeout--" + sourceBean.getKey());'
+    if 'tkSortErr = "timeout"' not in t:
+        b3 = '                        tkSortErr = "timeout";\n                        tkSortLen = -1;\n' + a3
+        assert t.count(a3) == 1, 'timeout 锚点不唯一'
+        t = t.replace(a3, b3, 1)
+        log('  + type3：超时标记')
+
+    a4 = '                        LOG.i("echo--getSort-error--" + sourceBean.getKey() +'
+    if 'tkSortErr = (cause == null ?' not in t:
+        idx = t.find(a4)
+        assert idx > 0, 'error 锚点未命中'
+        ins = '                        tkSortErr = (cause == null ? e.getClass().getSimpleName() : cause.getClass().getSimpleName());\n                        tkSortLen = -1;\n'
+        t = t[:idx] + ins + t[idx:]
+        log('  + type3：异常名记录')
+
+    a5 = '                            } else if (type == 1) {\n                                String json = response.body();\n                                sortXml = sortJson(sortResult, json);'
+    b5 = '                            } else if (type == 1) {\n                                String json = response.body();\n                                tkSortLen = json == null ? -1 : json.length();\n                                tkSortErr = "";\n                                sortXml = sortJson(sortResult, json);'
+    if 'tkSortLen = json == null ? -1 : json.length();\n                                tkSortErr' not in t:
+        assert t.count(a5) >= 1, 'type1 锚点缺失'
+        t = t.replace(a5, b5, 1)
+        log('  + type1：记录原始返回长度')
+
+    write_text(p, t)
+
+    p2 = jp('app/src/main/java/com/github/tvbox/osc/ui/activity/HomeActivity.java')
+    t2 = read_text(p2)
+    a6 = '                    String tkNm = (home == null || home.getName() == null) ? "" : home.getName();\n                    tvName.setText(tkNm + " · 分类" + tkCls + "/内容" + tkLst);'
+    b6 = '                    String tkNm = (home == null || home.getName() == null) ? "" : home.getName();\n                    int tkLen = com.github.tvbox.osc.viewmodel.SourceViewModel.tkSortLen;\n                    String tkErr = com.github.tvbox.osc.viewmodel.SourceViewModel.tkSortErr;\n                    if (tkErr != null && tkErr.length() > 14) tkErr = tkErr.substring(0, 14);\n                    tvName.setText(tkNm + " · 分类" + tkCls + "/内容" + tkLst + "/L" + tkLen + ((tkErr == null || tkErr.isEmpty()) ? "" : "/" + tkErr));'
+    if 'SourceViewModel.tkSortLen' not in t2:
+        assert t2.count(a6) == 1, '诊断行锚点未命中'
+        t2 = t2.replace(a6, b6, 1)
+        log('  + 顶部诊断行追加 长度/异常名')
+    write_text(p2, t2)
+
+
+def apply_sort_cache_poison():
+    """U180：分类标签一直不显示 —— 真凶是「空结果被缓存并反复复用」。
+    SourceViewModel 把每次拿到的分类结果按源 key 存进 sortCache（内存，容量 5），
+    但存的时候只排除了 action 类，没排除「一条分类都没有」的空结果。
+    于是：某次请求失败/首次加载超时 → 返回空对象 → 被缓存 →
+    之后每次进首页都先命中这条空缓存直接返回，连网络都不再请求 —— 永远只剩「主页」。
+    用户在顶部看到的「分类0/内容-1」正是这个空对象的特征（videoList 被置 null）。
+    处置：① 没有分类的结果一律不缓存；② 命中缓存时再校一遍里面有没有分类，没有就不用。
+    这样一次失败不会被钉死，下一次请求成功就能正常显示。"""
+    L = chr(10)
+    p = jp('app/src/main/java/com/github/tvbox/osc/viewmodel/SourceViewModel.java')
+    t = read_text(p)
+
+    a = ('        if (!shouldBypassSortCache(sourceKey, sourceBean) && !hasActionSort(sortXml)) {' + L +
+         '            sortCache.put(sourceKey, sortXml);' + L +
+         '        }')
+    b = ('        if (!shouldBypassSortCache(sourceKey, sourceBean) && !hasActionSort(sortXml)' + L +
+         '                && sortXml != null && sortXml.classes != null && sortXml.classes.sortList != null' + L +
+         '                && !sortXml.classes.sortList.isEmpty()) {   // tk：U180 一条分类都没有的结果绝不进缓存' + L +
+         '            sortCache.put(sourceKey, sortXml);' + L +
+         '        }')
+    if 'tk：U180 一条分类都没有的结果绝不进缓存' in t:
+        log('  = 空结果不缓存已就位（幂等跳过）')
+    elif a in t:
+        t = t.replace(a, b, 1)
+        log('  + 空分类结果不再写进缓存')
+    else:
+        fail('cacheSort 锚点未命中', p)
+
+    a2 = ('            AbsSortXml cached = sortCache.get(sourceKey);' + L +
+          '            if (cached != null) {')
+    b2 = ('            AbsSortXml cached = sortCache.get(sourceKey);' + L +
+          '            if (cached != null && cached.classes != null && cached.classes.sortList != null && !cached.classes.sortList.isEmpty()) {   // tk：U180 缓存里没分类就不用，逼它重新请求')
+    if 'tk：U180 缓存里没分类就不用' in t:
+        log('  = 缓存校验已就位（幂等跳过）')
+    elif a2 in t:
+        t = t.replace(a2, b2, 1)
+        log('  + 命中空缓存时跳过，重新走请求')
+    else:
+        fail('getSort 缓存命中锚点未命中', p)
+
+    write_text(p, t)
+
+    # ③ 底栏内核按钮还在显示 IJK：Hawk 里存的 pl=1 会直接映射到 playersInfo 的 "IJK"
+    p = jp('app/src/main/java/com/github/tvbox/osc/util/PlayerHelper.java')
+    t = read_text(p)
+    a = '            playersInfo.put(1, "IJK");'
+    b = '            playersInfo.put(1, "EXO");   // tk：U180 IJK 已下线，任何残留的 1 都按 EXO 显示'
+    if '任何残留的 1 都按 EXO 显示' in t:
+        log('  = 内核名已归 EXO（幂等跳过）')
+    elif a in t:
+        t = t.replace(a, b, 1)
+        log('  + 底栏内核名：1 不再显示 IJK，归 EXO')
+    else:
+        fail('playersInfo IJK 锚点未命中', p)
+    write_text(p, t)
+
+
+# ============================================================================
+# U205 三件：内核双向兜底（不落盘）、json 解析看门狗、底栏按钮行去抖
+# ============================================================================
+
+def apply_engine_fallback():
+    """U205：内核兜底恢复，但只换内存、不落盘。
+
+    历史：U88 做过「EXO 播不了自动降级 MPV」，U175 又整段关掉（`if (true) return false;`），
+    原因是它会把 tkAuto=mpv 写进 mVodInfo.playerCfg，这个标记跟着影片持久化 ——
+    某集 EXO 挂一次，这个影片以后每次进来都直接走 MPV，配上当时的 SurfaceView bug 就是必黑屏。
+
+    用户现在的说法是「有的源解析失败，怀疑是内核的问题」，所以恢复兜底，但改三点：
+      ① 只改内存里的 mVodPlayerCfg，绝不写 mVodInfo.playerCfg、绝不发 RefreshEvent；
+      ② 复用已经解析出来的地址（webPlayUrl）直接重播，不把解析整条链路重跑一遍；
+      ③ 做成双向：EXO 失败 → MPV，MPV 失败 → EXO，一次播放只切一次，不会来回拉锯。
+    """
+    L = chr(10)
+    pf = jp('app/src/main/java/com/github/tvbox/osc/ui/fragment/PlayFragment.java')
+    t = read_text(pf)
+    if 'tkU205' in t:
+        log('  = 内核兜底已注入（幂等跳过）')
+        return
+
+    # ── ① 放开 U175 的硬关断 ────────────────────────────────────────
+    a1 = '        if (true) return false;   // tk：U175 关掉自动降级 —— 它会往影片配置写 tkAuto=mpv 并跟着影片持久化'
+    if t.count(a1) != 1:
+        fail('内核兜底锚点①未命中 %d' % t.count(a1), pf)
+    b1 = ('        // tkU205：放开 U175 的硬关断。原来的问题不是「降级」本身，而是把 tkAuto 写进了影片配置；' + L +
+          '        //          现在只在内存里换内核，不改 mVodInfo.playerCfg，下次进来仍按用户自己选的来' + L +
+          '        if (tkEngineSwitched) return false;   // tkU205：一次播放只兜底切一次，防止 EXO/MPV 来回拉锯')
+    t = t.replace(a1, b1, 1)
+
+    # ── ② 单向（EXO→MPV、且会落盘）换成双向、纯内存 ────────────────
+    a2 = ('            if (mVodPlayerCfg == null || mVodPlayerCfg.optInt("pl", -1) != 4) return false;' + L +
+          '            if (!TextUtils.isEmpty(mVodPlayerCfg.optString("tkAuto", ""))) return false;' + L +
+          '            if (mContext == null || !MpvKernelPlayer.isSupported(mContext)) return false;' + L +
+          '            mVodPlayerCfg.put("tkAuto", "mpv");' + L +
+          '            mVodInfo.playerCfg = mVodPlayerCfg.toString();' + L +
+          '            if (mController != null) mController.setPlayerConfig(mVodPlayerCfg);' + L +
+          '            EventBus.getDefault().post(new RefreshEvent(RefreshEvent.TYPE_REFRESH, mVodPlayerCfg));' + L +
+          '            LOG.i("echo-auto kernel: EXO -> MPV");' + L +
+          '            stopParse();' + L +
+          '            if (mVideoView != null) mVideoView.release();' + L +
+          '            play(false);' + L +
+          '            return true;')
+    if t.count(a2) != 1:
+        fail('内核兜底锚点②未命中 %d' % t.count(a2), pf)
+    b2 = ('            if (mVodPlayerCfg == null || mContext == null) return false;' + L +
+          '            if (webPlayUrl == null || webPlayUrl.isEmpty()) return false;   // tkU205：地址还没解析出来就别换内核' + L +
+          '            int tkPl = mVodPlayerCfg.optInt("pl", 3);' + L +
+          '            int tkTo;' + L +
+          '            if (tkPl == 4 || tkPl == 2) {          // 当前 EXO（含「自动」）→ 试 MPV' + L +
+          '                if (!MpvKernelPlayer.isSupported(mContext)) return false;' + L +
+          '                tkTo = 3;' + L +
+          '            } else if (tkPl == 3 || tkPl == 1) {   // 当前 MPV → 回 EXO' + L +
+          '                tkTo = 2;' + L +
+          '            } else {' + L +
+          '                return false;                      // 外播等其它档位不碰' + L +
+          '            }' + L +
+          '            tkEngineSwitched = true;               // tkU205：一次播放只兜底切一次' + L +
+          '            mVodPlayerCfg.put("pl", tkTo);          // tkU205：只改内存，不写 mVodInfo.playerCfg' + L +
+          '            if (mController != null) mController.setPlayerConfig(mVodPlayerCfg);' + L +
+          '            LOG.i("echo-auto kernel: " + tkPl + " -> " + tkTo);' + L +
+          '            try {' + L +
+          '                Toast.makeText(mContext, "当前内核播不了，已切到 " + PlayerHelper.getPlayerName(tkTo) + " 重试", Toast.LENGTH_SHORT).show();' + L +
+          '            } catch (Throwable ignored) {' + L +
+          '            }' + L +
+          '            stopParse();' + L +
+          '            if (mVideoView != null) mVideoView.release();' + L +
+          '            goPlayUrl(webPlayUrl, webHeaderMap);    // tkU205：复用已解析地址，不再重跑解析' + L +
+          '            return true;')
+    t = t.replace(a2, b2, 1)
+
+    # ── ③ 加「已兜底过」标志位 ─────────────────────────────────────
+    a3 = '    private boolean tkAutoEngineSwitch(String err) {'
+    if t.count(a3) != 1:
+        fail('内核兜底锚点③未命中 %d' % t.count(a3), pf)
+    b3 = ('    // tkU205：本次播放是否已经兜底换过内核，防止 EXO/MPV 来回拉锯' + L +
+          '    private boolean tkEngineSwitched = false;' + L + L +
+          '    private boolean tkAutoEngineSwitch(String err) {')
+    t = t.replace(a3, b3, 1)
+
+    # ── ④ 每次 play() 复位 ─────────────────────────────────────────
+    a4 = ('        allowSwitchPlayer=true;' + L +
+          '        hasAutoSwitchedPlayer=false;')
+    if t.count(a4) != 1:
+        fail('内核兜底锚点④未命中 %d' % t.count(a4), pf)
+    b4 = ('        allowSwitchPlayer=true;' + L +
+          '        hasAutoSwitchedPlayer=false;' + L +
+          '        tkEngineSwitched = false;   // tkU205：新的一集重新允许兜底一次')
+    t = t.replace(a4, b4, 1)
+
+    write_text(pf, t)
+    log('  + 内核兜底：EXO↔MPV 双向、只改内存、复用已解析地址')
+
+
+def apply_parse_watchdog():
+    """U205：json 解析（type1/2/3）补超时看门狗。
+
+    q 版只有 type0（webview 嗅探）挂 MSG_PARSE_TIMEOUT，type1/2/3 全靠 OkGo 自己超时，
+    解析服务器半死不活时页面就一直「正在解析播放地址」干等，用户看到的就是「解析失败」。
+    补法：进 json 解析就挂 12 秒看门狗（type3 聚合给 15 秒），超时走 errorWithRetry，
+    文案带「解析」两字 —— 这样才会命中「同一线路换下一个解析器再试」的分支。
+    """
+    L = chr(10)
+    pf = jp('app/src/main/java/com/github/tvbox/osc/ui/fragment/PlayFragment.java')
+    t = read_text(pf)
+    if 'tkW205' in t:
+        log('  = 解析看门狗已注入（幂等跳过）')
+        return
+
+    # ── ① 标志位字段 ───────────────────────────────────────────────
+    a1 = '    private final java.util.ArrayList<String> tkParseTried = new java.util.ArrayList<String>();'
+    if t.count(a1) != 1:
+        fail('解析看门狗锚点①未命中 %d' % t.count(a1), pf)
+    b1 = (a1 + L +
+          '    private boolean tkInJsonParse = false;   // tkW205：当前是否在 json 解析（决定超时文案与后续分支）')
+    t = t.replace(a1, b1, 1)
+
+    # ── ② 超时文案分流 ─────────────────────────────────────────────
+    a2 = ('                    case MSG_PARSE_TIMEOUT:' + L +
+          '                        stopParse();' + L +
+          '                        errorWithRetry("嗅探错误", false);')
+    if t.count(a2) != 1:
+        fail('解析看门狗锚点②未命中 %d' % t.count(a2), pf)
+    b2 = ('                    case MSG_PARSE_TIMEOUT:' + L +
+          '                        stopParse();' + L +
+          '                        // tkW205：json 解析超时的文案必须带「解析」，否则 errorWithRetry 里' + L +
+          '                        //          「换下一个解析器重试」那条分支不认，会直接判死' + L +
+          '                        errorWithRetry(tkInJsonParse ? "解析超时" : "嗅探错误", false);')
+    t = t.replace(a2, b2, 1)
+
+    # ── ③ 每次进 doParse 先复位（不管走嗅探还是 json，一律先当嗅探）──
+    a3 = ('        try {' + L +
+          '            tkParseName = (pb == null || pb.getName() == null) ? "" : pb.getName();' + L +
+          '        } catch (Throwable ignored) {' + L +
+          '        }' + L +
+          '        stopParse();')
+    if t.count(a3) != 1:
+        fail('解析看门狗锚点③未命中 %d' % t.count(a3), pf)
+    b3 = a3 + L + '        tkInJsonParse = false;   // tkW205：默认按嗅探算，type1/2/3 各自再置 true'
+    t = t.replace(a3, b3, 1)
+
+    # ── ③b 解析成功、进 goPlayUrl 时立刻撤掉看门狗（否则 12 秒后还会来一发 stopParse）──
+    a3b = '    public void goPlayUrl(String url, HashMap<String, String> headers) {'
+    if t.count(a3b) != 1:
+        fail('解析看门狗锚点③b未命中 %d' % t.count(a3b), pf)
+    b3b = (a3b + L +
+           '        mHandler.removeMessages(MSG_PARSE_TIMEOUT);   // tkW205：地址拿到了，看门狗撤掉')
+    t = t.replace(a3b, b3b, 1)
+
+    # ── ④ type1（json 解析）挂 12 秒 ───────────────────────────────
+    a4 = ('            setTip("正在解析播放地址", true, false);' + L +
+          '            // 解析ext' + L +
+          '            HttpHeaders reqHeaders = new HttpHeaders();')
+    if t.count(a4) != 1:
+        fail('解析看门狗锚点④未命中 %d' % t.count(a4), pf)
+    b4 = ('            setTip("正在解析播放地址", true, false);' + L +
+          '            // tkW205：json 解析 12 秒不回就当失败，别让页面一直干等' + L +
+          '            tkInJsonParse = true;' + L +
+          '            mHandler.removeMessages(MSG_PARSE_TIMEOUT);' + L +
+          '            mHandler.sendEmptyMessageDelayed(MSG_PARSE_TIMEOUT, 12 * 1000);' + L +
+          '            // 解析ext' + L +
+          '            HttpHeaders reqHeaders = new HttpHeaders();')
+    t = t.replace(a4, b4, 1)
+
+    # ── ⑤ type2（json 扩展）挂 12 秒 ───────────────────────────────
+    a5 = ('        } else if (pb.getType() == 2) { // json 扩展' + L +
+          '            setTip("正在解析播放地址", true, false);')
+    if t.count(a5) != 1:
+        fail('解析看门狗锚点⑤未命中 %d' % t.count(a5), pf)
+    b5 = (a5 + L +
+          '            tkInJsonParse = true;' + L +
+          '            mHandler.removeMessages(MSG_PARSE_TIMEOUT);' + L +
+          '            mHandler.sendEmptyMessageDelayed(MSG_PARSE_TIMEOUT, 12 * 1000);   // tkW205')
+    t = t.replace(a5, b5, 1)
+
+    # ── ⑥ type3（json 聚合）挂 15 秒 ───────────────────────────────
+    a6 = ('        } else if (pb.getType() == 3) { // json 聚合' + L +
+          '             parseMix(pb,false);')
+    if t.count(a6) != 1:
+        fail('解析看门狗锚点⑥未命中 %d' % t.count(a6), pf)
+    b6 = ('        } else if (pb.getType() == 3) { // json 聚合' + L +
+          '             // tkW205：聚合要串好几个解析器，给宽一点' + L +
+          '             tkInJsonParse = true;' + L +
+          '             mHandler.removeMessages(MSG_PARSE_TIMEOUT);' + L +
+          '             mHandler.sendEmptyMessageDelayed(MSG_PARSE_TIMEOUT, 15 * 1000);' + L +
+          '             parseMix(pb,false);')
+    t = t.replace(a6, b6, 1)
+
+    write_text(pf, t)
+    log('  + 解析看门狗：type1/2/3 分别 12/12/15 秒，超时自动换解析器')
+
+
+def apply_bar_freeze():
+    """U205：底栏按钮行去抖。
+
+    现状：每次展开控制栏都会 tkPurgeLater()，里面是 600/2000/5000ms 三连清理。
+    每点一次屏幕就再排三遍 —— 源的「推送」类按钮被删掉的瞬间按钮行宽度变化，
+    HorizontalScrollView 把 scrollX 夹回去，看起来就是「图标自己左右挪了一下」。
+    处置：
+      ① 三连改两次：700ms 一次；2200ms 那次先比子项数量，没变化就不动；
+      ② 清理后补一次 tkKeepScroll()，把横滑位置按回去；
+      ③ 布局回调里加同样的数量判断，避免「清理 → 重排 → 又清理」的抖动。
+    """
+    L = chr(10)
+    vc = jp('app/src/main/java/com/github/tvbox/osc/player/controller/VodController.java')
+    t = read_text(vc)
+    if 'tkB205' in t:
+        log('  = 底栏去抖已注入（幂等跳过）')
+        return
+
+    # ── ① 三连清理 → 两次（第二次带数量判断）─────────────────────
+    a1 = ('    // 延迟再清三次：源常在进页面几百毫秒后才把按钮塞进来' + L +
+          '    private void tkPurgeLater() {' + L +
+          '        try {' + L +
+          '            new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(new Runnable() {' + L +
+          '                public void run() { tkPurgeButtons(); tkPurgeTextAll(); }' + L +
+          '            }, 600);' + L +
+          '            new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(new Runnable() {' + L +
+          '                public void run() { tkPurgeButtons(); tkPurgeTextAll(); }' + L +
+          '            }, 2000);' + L +
+          '            new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(new Runnable() {' + L +
+          '                public void run() { tkPurgeButtons(); tkPurgeTextAll(); }' + L +
+          '            }, 5000);' + L +
+          '            tkPurgeOnLayout();' + L +
+          '        } catch (Throwable ignored) {' + L +
+          '        }' + L +
+          '    }')
+    if t.count(a1) != 1:
+        fail('底栏去抖锚点①未命中 %d' % t.count(a1), vc)
+    b1 = ('    // tkB205：源常在进页面几百毫秒后才把按钮塞进来，所以还是要清一次；' + L +
+          '    //         但原来每展开一次控制栏就排 600/2000/5000 三个清理，删一次抖一次，' + L +
+          '    //         改成一个固定点 + 一个「数量变了才清」的补刀，删完再把横滑位置按回去' + L +
+          '    private void tkPurgeLater() {' + L +
+          '        try {' + L +
+          '            new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(new Runnable() {' + L +
+          '                public void run() { tkPurgeButtons(); tkPurgeTextAll(); tkKeepScroll(); }' + L +
+          '            }, 700);' + L +
+          '            new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(new Runnable() {' + L +
+          '                public void run() {' + L +
+          '                    try {' + L +
+          '                        android.view.ViewGroup g = findViewById(R.id.play_btn_group);' + L +
+          '                        if (g == null || g.getChildCount() == tkLastPurgeCount) return;   // tkB205：没变化就不动' + L +
+          '                    } catch (Throwable ignored) {' + L +
+          '                    }' + L +
+          '                    tkPurgeButtons(); tkPurgeTextAll(); tkKeepScroll();' + L +
+          '                }' + L +
+          '            }, 2200);' + L +
+          '            tkPurgeOnLayout();' + L +
+          '        } catch (Throwable ignored) {' + L +
+          '        }' + L +
+          '    }')
+    t = t.replace(a1, b1, 1)
+
+    # ── ② 布局回调加数量判断 + 字段 ────────────────────────────────
+    a2 = ('    // tk：底栏每次重新布局都清一遍（源会在任意时刻往里塞按钮）' + L +
+          '    private void tkPurgeOnLayout() {')
+    if t.count(a2) != 1:
+        fail('底栏去抖锚点②未命中 %d' % t.count(a2), vc)
+    b2 = ('    // tkB205：记录上一次清理后的子项数量，数量没变就不再触发清理' + L +
+          '    private int tkLastPurgeCount = -1;' + L + L + a2)
+    t = t.replace(a2, b2, 1)
+
+    a3 = ('                public void onLayoutChange(android.view.View v, int l, int tp, int r, int b, int ol, int ot, int or, int ob) {' + L +
+          '                    tkPurgeButtons();' + L +
+          '                    tkPurgeTextAll();' + L +
+          '                }')
+    if t.count(a3) != 1:
+        fail('底栏去抖锚点③未命中 %d' % t.count(a3), vc)
+    b3 = ('                public void onLayoutChange(android.view.View v, int l, int tp, int r, int b, int ol, int ot, int or, int ob) {' + L +
+          '                    try {' + L +
+          '                        android.view.ViewGroup gg = (android.view.ViewGroup) v;' + L +
+          '                        if (gg.getChildCount() == tkLastPurgeCount) return;   // tkB205：没变化就别再删，避免按钮串位' + L +
+          '                        tkPurgeButtons();' + L +
+          '                        tkPurgeTextAll();' + L +
+          '                        tkLastPurgeCount = gg.getChildCount();' + L +
+          '                        tkKeepScroll();' + L +
+          '                    } catch (Throwable ignored) {' + L +
+          '                    }' + L +
+          '                }')
+    t = t.replace(a3, b3, 1)
+
+    write_text(vc, t)
+    log('  + 底栏去抖：三连清理→两次、数量不变不动、删完复位横滑')
+
+
+# ============================================================================
+# U206 三件：MPV 起播提速 / MPV 卡顿加缓冲 / EXO 码率档位对齐 MPV
+# ============================================================================
+
+def apply_mpv_startup_speed():
+    """U206：MPV 起播慢、看着还卡。
+
+    现状（U164→U168 调过的值）：cache-pause-wait=2、demuxer-readahead-secs=4、
+    cache-secs=10、demuxer-max-bytes=20MB。
+
+    「慢」的三个来源：
+      ① cache-pause-wait=2 —— 缓冲没到 2 秒就压住不播，固定白等两秒；
+      ② demuxer-readahead-secs=4 —— demuxer 要读到 4 秒才给首帧；
+      ③ 20MB 上限对 1080P 高清流只够十几秒，网络一抖就回头重新攒，表现为「起来了又卡」。
+    「卡」的一大来源是码率档位：mpv 默认 hls-bitrate=min，多码率 HLS 会挑最低档，
+    既是画面糊的原因，也和 EXO 观感对不上。
+
+    处置：wait 2→1、readahead 4→2、cache-secs 10→8、上限 20MB→32MB、超时 15→12，
+    补 cache-pause-initial=no（首帧不等满缓存）、demuxer-thread=yes、hls-bitrate=max。
+    """
+    L = chr(10)
+    p = jp('app/src/main/java/com/github/tvbox/osc/player/MpvKernelPlayer.java')
+    t = read_text(p)
+    if 'tkU206' in t:
+        log('  = MPV 起播参数已是 U206（幂等跳过）')
+        return
+
+    # ── ① 初始化那一份（带注释）────────────────────────────────────
+    a1 = ('                // tk：U168 原来是 cache-pause=no（点了就播），缓存没攒够导致一路追不上、持续卡；' + L +
+          '                //     改成等 2 秒就开始，起播几乎不变慢，播起来却不再一顿一顿' + L +
+          '                opt("cache-pause", "yes");' + L +
+          '                opt("cache-pause-wait", "2");' + L +
+          '                opt("demuxer-readahead-secs", "4");' + L +
+          '                opt("cache-secs", "10");' + L +
+          '                opt("demuxer-max-bytes", "20971520");       // 20MB：读够就停，不再为填 64MB 一直拉' + L +
+          '                opt("demuxer-max-back-bytes", "8388608");   // 8MB 回看缓冲' + L +
+          '                opt("network-timeout", "15");')
+    if t.count(a1) != 1:
+        fail('MPV 起播锚点①未命中 %d' % t.count(a1), p)
+    b1 = ('                opt("cache-pause", "yes");' + L +
+          '                opt("cache-pause-initial", "no");   // tkU206：首帧不等满缓存，先出图再攒' + L +
+          '                opt("cache-pause-wait", "1");       // tkU206：2 秒 → 1 秒（原来固定白等两秒）' + L +
+          '                opt("demuxer-readahead-secs", "2"); // tkU206：4 秒 → 2 秒，首帧来得更早' + L +
+          '                opt("cache-secs", "8");             // tkU206：够用就行，别为填缓存拖起播' + L +
+          '                opt("demuxer-thread", "yes");       // tkU206：demux 独立线程，起播与播放互不抢' + L +
+          '                opt("demuxer-max-bytes", "33554432");       // tkU206：20MB → 32MB，网络一抖不至于回头重攒' + L +
+          '                opt("demuxer-max-back-bytes", "8388608");   // 8MB 回看缓冲' + L +
+          '                opt("hls-bitrate", "max");          // tkU206：多码率 HLS 挑最高档（mpv 默认 min，这是画面糊的根）' + L +
+          '                opt("network-timeout", "12");')
+    t = t.replace(a1, b1, 1)
+
+    # ── ② 复用实例那一份（无注释）──────────────────────────────────
+    a2 = ('            opt("cache-pause", "yes");' + L +
+          '            opt("cache-pause-wait", "2");' + L +
+          '            opt("demuxer-readahead-secs", "4");' + L +
+          '            opt("cache-secs", "10");' + L +
+          '            opt("demuxer-max-bytes", "20971520");' + L +
+          '            opt("demuxer-max-back-bytes", "8388608");' + L +
+          '            opt("network-timeout", "15");')
+    if t.count(a2) != 1:
+        fail('MPV 起播锚点②未命中 %d' % t.count(a2), p)
+    b2 = ('            opt("cache-pause", "yes");' + L +
+          '            opt("cache-pause-initial", "no");   // tkU206' + L +
+          '            opt("cache-pause-wait", "1");       // tkU206' + L +
+          '            opt("demuxer-readahead-secs", "2"); // tkU206' + L +
+          '            opt("cache-secs", "8");             // tkU206' + L +
+          '            opt("demuxer-thread", "yes");       // tkU206' + L +
+          '            opt("demuxer-max-bytes", "33554432");       // tkU206' + L +
+          '            opt("demuxer-max-back-bytes", "8388608");   // tkU206' + L +
+          '            opt("hls-bitrate", "max");          // tkU206' + L +
+          '            opt("network-timeout", "12");')
+    t = t.replace(a2, b2, 1)
+
+    write_text(p, t)
+    log('  + MPV：起播水位 2s→1s、预读 4s→2s、缓冲 20→32MB、HLS 挑最高档')
+
+
+def apply_mpv_stutter_buffer():
+    """U206：MPV「出图了还是一顿一顿」——网络型卡顿的兜底。
+
+    判据用 mpv 自己的 paused-for-cache：一次播放里累计压住缓冲 3 次，说明 32MB 的水位
+    在这个源上不够，就把上限抬到 64MB、cache-secs 20、预读回 4 秒（只抬一次，不无限涨）。
+    运行期可改，不用重建实例，画面不闪。
+    """
+    L = chr(10)
+    p = jp('app/src/main/java/com/github/tvbox/osc/player/MpvKernelPlayer.java')
+    t = read_text(p)
+    if 'tkU206b' in t:
+        log('  = MPV 卡顿加缓冲已是 U206（幂等跳过）')
+        return
+
+    # ── ① 两个状态位 ───────────────────────────────────────────────
+    a1 = '    private volatile boolean mEmbeddedSub = false;'
+    if t.count(a1) != 1:
+        fail('MPV 卡顿锚点①未命中 %d' % t.count(a1), p)
+    b1 = (a1 + L +
+          '    // tkU206b：本次播放压住缓冲的次数 / 是否已经抬过水位' + L +
+          '    private int mTkBufHits = 0;' + L +
+          '    private boolean mTkBufBoosted = false;')
+    t = t.replace(a1, b1, 1)
+
+    # ── ② paused-for-cache 计数 + 抬水位 ──────────────────────────
+    a2 = ('                if (value && !mBuffering) {' + L +
+          '                    mBuffering = true;' + L +
+          '                    postInfo(MEDIA_INFO_BUFFERING_START);')
+    if t.count(a2) != 1:
+        fail('MPV 卡顿锚点②未命中 %d' % t.count(a2), p)
+    b2 = ('                if (value && !mBuffering) {' + L +
+          '                    mBuffering = true;' + L +
+          '                    postInfo(MEDIA_INFO_BUFFERING_START);' + L +
+          '                    // tkU206b：同一集压住缓冲 3 次 → 判定水位不够，抬一次缓冲（运行期可改，不重建实例）' + L +
+          '                    mTkBufHits++;' + L +
+          '                    if (mTkBufHits >= 3 && !mTkBufBoosted) {' + L +
+          '                        mTkBufBoosted = true;' + L +
+          '                        try {' + L +
+          '                            MPVLib.setPropertyString("demuxer-max-bytes", "67108864");' + L +
+          '                            MPVLib.setPropertyString("cache-secs", "20");' + L +
+          '                            MPVLib.setPropertyString("demuxer-readahead-secs", "4");' + L +
+          '                            MPVLib.setPropertyString("cache-pause-wait", "2");' + L +
+          '                        } catch (Throwable ignored) {' + L +
+          '                        }' + L +
+          '                    }')
+    t = t.replace(a2, b2, 1)
+
+    write_text(p, t)
+    log('  + MPV：压缓冲 3 次自动抬到 64MB 水位（只抬一次）')
+
+
+def apply_exo_top_bitrate():
+    """U206：把 EXO 的清晰度对齐 MPV —— 两边都挑最高码率档。
+
+    EXO 走 Media3 的 DefaultTrackSelector，HLS 多码率时会按带宽估算自动降档：
+    网一抖画面立刻糊，而且是「一直糊着不回来」。mpv 那边我们设了 hls-bitrate=max，
+    永远挑最高档 —— 这就是同一部剧「mpv 清楚、EXO 糊」的直接原因。
+
+    处置：进播放器就 setForceHighestSupportedBitrate(true)（选最高码率轨道）；
+    真卡了（缓冲卡死触发重载）当场退回自适应，宁可糊也不能一直转圈。
+    """
+    L = chr(10)
+    p = jp('app/src/main/java/com/github/tvbox/osc/player/ExoPlayer.java')
+    t = read_text(p)
+    if 'tkU206c' in t:
+        log('  = EXO 最高码率已是 U206（幂等跳过）')
+        return
+
+    # ── ① initPlayer 里挂上 ────────────────────────────────────────
+    a1 = ('    public void initPlayer() {' + L +
+          '        super.initPlayer();' + L +
+          '        bufferingHandler = new Handler(mInternalPlayer.getApplicationLooper());')
+    if t.count(a1) != 1:
+        fail('EXO 码率锚点①未命中 %d' % t.count(a1), p)
+    b1 = ('    public void initPlayer() {' + L +
+          '        super.initPlayer();' + L +
+          '        tkApplyTopBitrate();   // tkU206c：清晰度对齐 MPV，默认挑最高码率轨道' + L +
+          '        bufferingHandler = new Handler(mInternalPlayer.getApplicationLooper());')
+    t = t.replace(a1, b1, 1)
+
+    # ── ② 两个方法 + 一个状态位 ────────────────────────────────────
+    a2 = '    private boolean shouldCheckBuffering() {'
+    if t.count(a2) != 1:
+        fail('EXO 码率锚点②未命中 %d' % t.count(a2), p)
+    b2 = ('    // tkU206c：是否处于「强制最高码率」状态' + L +
+          '    private boolean tkTopBitrateOn = false;' + L + L +
+          '    /** tkU206c：挑最高码率轨道（HLS 多码率源不再按带宽自动降档）。 */' + L +
+          '    private void tkApplyTopBitrate() {' + L +
+          '        try {' + L +
+          '            if (trackSelector == null) return;' + L +
+          '            trackSelector.setParameters(trackSelector.buildUponParameters()' + L +
+          '                    .setForceHighestSupportedBitrate(true)' + L +
+          '                    .build());' + L +
+          '            tkTopBitrateOn = true;' + L +
+          '            LOG.i("echo-exo-top-bitrate: on");' + L +
+          '        } catch (Throwable ignored) {' + L +
+          '        }' + L +
+          '    }' + L + L +
+          '    /** tkU206c：退回自适应 —— 卡死比糊更不能接受，宁可降档也别转圈。 */' + L +
+          '    private void tkDropTopBitrate() {' + L +
+          '        try {' + L +
+          '            if (trackSelector == null || !tkTopBitrateOn) return;' + L +
+          '            trackSelector.setParameters(trackSelector.buildUponParameters()' + L +
+          '                    .setForceHighestSupportedBitrate(false)' + L +
+          '                    .build());' + L +
+          '            tkTopBitrateOn = false;' + L +
+          '            LOG.i("echo-exo-top-bitrate: off");' + L +
+          '        } catch (Throwable ignored) {' + L +
+          '        }' + L +
+          '    }' + L + L + a2)
+    t = t.replace(a2, b2, 1)
+
+    # ── ③ 卡死重载时退回自适应 ────────────────────────────────────
+    a3 = '            bufferingRecoveryAttempted = true;'
+    if t.count(a3) != 1:
+        fail('EXO 码率锚点③未命中 %d' % t.count(a3), p)
+    b3 = (a3 + L +
+          '            tkDropTopBitrate();   // tkU206c：最高码率都喂不上了，退回自适应再重载')
+    t = t.replace(a3, b3, 1)
+
+    write_text(p, t)
+    log('  + EXO：默认挑最高码率轨道，卡死时退回自适应')
+
+
+# ============================================================================
+# U207：竖屏底栏留白 + 横滑错位
+# ============================================================================
+
+def apply_portrait_bar_gap():
+    """U207：竖屏底栏中间空出一格。
+
+    真凶是 updatePlayerCfgView()：切换内核/刷新配置时会把它跑一遍，那里把音轨/视轨
+    两个按钮设成 INVISIBLE —— INVISIBLE 是「看不见但仍占位」，于是竖屏按钮行里就
+    留出一格空白。updatePortraitMenu 明明已经把它们 GONE 了，随后又被这里覆盖回 INVISIBLE。
+
+    处置：非横屏一律 GONE（不占位），横屏才 VISIBLE。顺带把竖屏的横滑位置归零 ——
+    竖屏按钮比屏宽，上集/下集 会被挤到屏幕左边外，看着像「少了两个键」。
+    """
+    L = chr(10)
+    vc = jp('app/src/main/java/com/github/tvbox/osc/player/controller/VodController.java')
+    t = read_text(vc)
+    if 'tkU207' in t:
+        log('  = 竖屏留白已修（幂等跳过）')
+        return
+
+    # ── ① 音轨/视轨：竖屏不再 INVISIBLE 占位 ─────────────────────
+    a1 = ('            mAudioTrackBtn.setVisibility((playerType >= 1 && playerType <= 4) ? (!tkPortraitNow ? VISIBLE : INVISIBLE) : INVISIBLE);   // tk：含自动' + L +
+          '            mVideoTrackBtn.setVisibility((playerType >= 1 && playerType <= 4) ? (!tkPortraitNow ? VISIBLE : INVISIBLE) : INVISIBLE);   // tk：含自动')
+    if t.count(a1) != 1:
+        fail('竖屏留白锚点①未命中 %d' % t.count(a1), vc)
+    b1 = ('            // tkU207：INVISIBLE 会占位，竖屏就留一格空白；非横屏一律 GONE' + L +
+          '            mAudioTrackBtn.setVisibility((playerType >= 1 && playerType <= 4) ? (!tkPortraitNow ? VISIBLE : GONE) : GONE);' + L +
+          '            mVideoTrackBtn.setVisibility((playerType >= 1 && playerType <= 4) ? (!tkPortraitNow ? VISIBLE : GONE) : GONE);')
+    t = t.replace(a1, b1, 1)
+
+    # ── ② 竖屏横滑归零：上集/下集 别被挤出屏外 ───────────────────
+    a2 = '    private void updatePortraitMenu(boolean isPortrait) {'
+    if t.count(a2) != 1:
+        fail('竖屏留白锚点②未命中 %d' % t.count(a2), vc)
+    b2 = ('    // tkU207：竖屏按钮比屏宽，上集/下集 会被挤到屏幕外，看着像少了键 —— 进竖屏时横滑归零' + L +
+          '    private void tkResetScroll() {' + L +
+          '        try {' + L +
+          '            tkScrollX = 0;' + L +
+          '            View g = findViewById(R.id.play_btn_group);' + L +
+          '            if (g != null && g.getParent() instanceof android.widget.HorizontalScrollView) {' + L +
+          '                final android.widget.HorizontalScrollView h = (android.widget.HorizontalScrollView) g.getParent();' + L +
+          '                h.post(new Runnable() {' + L +
+          '                    public void run() { h.scrollTo(0, 0); }' + L +
+          '                });' + L +
+          '            }' + L +
+          '        } catch (Throwable ignored) {' + L +
+          '        }' + L +
+          '    }' + L + L + a2)
+    t = t.replace(a2, b2, 1)
+
+    # ── ③ 竖屏菜单末尾调用 ────────────────────────────────────────
+    a3 = '            if (mLandscapePortraitBtn != null) mLandscapePortraitBtn.setVisibility(VISIBLE);'
+    if t.count(a3) != 1:
+        fail('竖屏留白锚点③未命中 %d' % t.count(a3), vc)
+    b3 = (a3 + L +
+          '            tkResetScroll();   // tkU207：竖屏横滑归零，上集/下集 拉回屏内')
+    t = t.replace(a3, b3, 1)
+
+    write_text(vc, t)
+    log('  + 竖屏底栏：音轨/视轨改 GONE 不再占位，横滑归零')
+
+
+# ============================================================================
+# U208：内核复检后的两个真实缺陷
+# ============================================================================
+
+def apply_mpv_reuse_state():
+    """U208：MPV 复用实例时，把上一集的播放态带过来了。
+
+    release() 不销毁 libmpv（10 秒池化复用，省一次 gpu 上下文创建），而 initPlayer()
+    走复用分支时只重设了参数，没有复位运行态。于是：
+      · 上一集点了 1.5 倍速 → 新一集 libmpv 里 speed 还是 1.5，UI 却写 1.0x；
+      · 上一集停在暂停 → 新一集 loadfile 后 pause 属性仍为 yes，起来不播/黑在那；
+      · 上一集静音过 → 新一集没声音。
+    这就是「有的时候稍微有点不正常」里最难复现的那一类：换个顺序点就变了。
+    处置：两个初始化分支（新建 / 复用）完成后，统一复位 speed / pause / mute。
+    顺带把 U206 的缓冲计数按集清零，别让上一集的累计影响这一集的抬水位判断。
+    """
+    L = chr(10)
+    p = jp('app/src/main/java/com/github/tvbox/osc/player/MpvKernelPlayer.java')
+    t = read_text(p)
+    if 'tkU208' in t:
+        log('  = MPV 复用态复位已在（幂等跳过）')
+        return
+
+    # ── ① 方法本体 ────────────────────────────────────────────────
+    a1 = '    /** tk：复用旧实例，只能改运行期可改的参数（vo/ao 已初始化，不能动）。 */'
+    if t.count(a1) != 1:
+        fail('MPV 复用态锚点①未命中 %d' % t.count(a1), p)
+    b1 = ('    /** tkU208：复用 libmpv 实例时，播放态是接着上一集的 —— 倍速/暂停/静音都会带过来。' + L +
+          '     *  表现：新一集自动 1.5 倍速、起播不出图（上集是暂停）、没声音。这里统一复位。 */' + L +
+          '    private void tkResetRuntimeState() {' + L +
+          '        try {' + L +
+          '            if (!mInited) return;' + L +
+          '            MPVLib.setPropertyDouble("speed", Double.valueOf(mSpeed <= 0f ? 1f : mSpeed));' + L +
+          '            MPVLib.setPropertyString("pause", "no");' + L +
+          '            MPVLib.setPropertyString("mute", "no");' + L +
+          '            mPaused = false;' + L +
+          '            mCompleted = false;' + L +
+          '        } catch (Throwable ignored) {' + L +
+          '        }' + L +
+          '    }' + L + L + a1)
+    t = t.replace(a1, b1, 1)
+
+    # ── ② 复用分支收尾 ────────────────────────────────────────────
+    a2 = ('                mInited = true;' + L +
+          '                tkApplyReuseOpts();')
+    if t.count(a2) != 1:
+        fail('MPV 复用态锚点②未命中 %d' % t.count(a2), p)
+    b2 = (a2 + L +
+          '                tkResetRuntimeState();   // tkU208：复位上一集带过来的倍速/暂停/静音')
+    t = t.replace(a2, b2, 1)
+
+    # ── ③ 新建分支收尾 ────────────────────────────────────────────
+    a3 = ('            MPVLib.init();' + L +
+          '            mInited = true;' + L +
+          '            applyScale();')
+    if t.count(a3) != 1:
+        fail('MPV 复用态锚点③未命中 %d' % t.count(a3), p)
+    b3 = ('            MPVLib.init();' + L +
+          '            mInited = true;' + L +
+          '            applyScale();' + L +
+          '            tkResetRuntimeState();   // tkU208：新建实例也走一遍，口径统一')
+    t = t.replace(a3, b3, 1)
+
+    # ── ④ 每集清零缓冲计数 ────────────────────────────────────────
+    a4 = ('            mPrepared = false;' + L +
+          '            mCompleted = false;' + L +
+          '            mPositionMs = 0L;')
+    if t.count(a4) != 1:
+        fail('MPV 复用态锚点④未命中 %d' % t.count(a4), p)
+    b4 = (a4 + L +
+          '            mTkBufHits = 0;   // tkU208：缓冲计数按集清零' + L +
+          '            mTkBufBoosted = false;')
+    t = t.replace(a4, b4, 1)
+
+    write_text(p, t)
+    log('  + MPV：复用实例时复位倍速/暂停/静音，缓冲计数按集清零')
+
+
+def apply_exo_error_bitrate_drop():
+    """U208：EXO 报错时先退回自适应再上报错误。
+
+    U206 让 EXO 默认挑最高码率轨道（对齐 MPV 清晰度）。但最高档有时超出带宽/设备解码能力，
+    报错后会一直拿着同一个最高档反复撞 —— 用户看到的就是「这个源在 EXO 就是播不了」。
+    处置：onPlayerError 第一件事先退回自适应，再走基类原有的 HLS 重试与错误上报。
+    """
+    L = chr(10)
+    p = jp('app/src/main/java/com/github/tvbox/osc/player/ExoPlayer.java')
+    t = read_text(p)
+    if 'tkU208e' in t:
+        log('  = EXO 报错降档已在（幂等跳过）')
+        return
+
+    a1 = ('    @Override' + L +
+          '    public void setDataSource(String path, Map<String, String> headers) {' + L +
+          '        resetBufferingRecovery();')
+    if t.count(a1) != 1:
+        fail('EXO 报错降档锚点未命中 %d' % t.count(a1), p)
+    b1 = ('    @Override' + L +
+          '    public void onPlayerError(androidx.media3.common.PlaybackException error) {' + L +
+          '        tkDropTopBitrate();   // tkU208e：报错先退回自适应，别拿着最高码率反复撞同一个坑' + L +
+          '        super.onPlayerError(error);' + L +
+          '    }' + L + L + a1)
+    t = t.replace(a1, b1, 1)
+
+    write_text(p, t)
+    log('  + EXO：onPlayerError 先退回自适应码率再上报')
+
+
+
+# ============================================================================
+# U209：片内广告剔除 —— 修「广告段没闭合会把正片尾巴删掉」+ 放宽 m3u8 识别
+# ============================================================================
+
+def apply_ad_break_guard():
+    """U209：CUE-OUT 没等到 CUE-IN 时，整条正片尾巴会被当广告删掉。
+
+    现有 cleanCommonAdMarkers 的逻辑：见到 #EXT-X-CUE-OUT（或其它广告开始标记）就进
+    inAdBreak，之后的**所有分片直接丢弃**，直到 #EXT-X-CUE-IN 才结束。问题是很多源的
+    标记根本不配对（有 OUT 没 IN，或 IN 写在别处），于是：
+      · 从广告点开始，后面整段正片被删；
+      · 靠「删除超过 50% 就回退原文」的安全阀才勉强救回来，救不回时用户看到的就是「这集变短了/从中间断了」。
+    这就是「广告去了，但片子也短了」的真凶。
+
+    处置：广告段内的分片先**暂存**不丢；等到 CUE-IN 才真删；等到 60 片或文件尾还没等到
+    CUE-IN，就判定标记不配对，把暂存的分片原样放回，撤掉这次计数。
+    """
+    L = chr(10)
+    p = jp('app/src/main/java/com/github/tvbox/osc/util/M3u8.java')
+    t = read_text(p)
+    if 'tkU209' in t:
+        log('  = 广告段守卫已在（幂等跳过）')
+        return
+
+    # ── ① 计数器与暂存区 ──────────────────────────────────────────
+    a1 = ('        boolean inAdBreak = false;' + L +
+          '        boolean changed = false;')
+    if t.count(a1) != 1:
+        fail('广告守卫锚点①未命中 %d' % t.count(a1), p)
+    b1 = ('        boolean inAdBreak = false;' + L +
+          '        boolean changed = false;' + L +
+          '        // tkU209：广告段里的分片先暂存，等 CUE-IN 确认后再真删；等不到就原样放回' + L +
+          '        List<String> adBuffer = new ArrayList<>();' + L +
+          '        int adSegCount = 0;' + L +
+          '        final int adSegLimit = 60;')
+    t = t.replace(a1, b1, 1)
+
+    # ── ② CUE-IN：确认广告段，清暂存 ──────────────────────────────
+    a2 = ('                if (item.startsWith(TAG_CUE_IN)) {' + L +
+          '                    if (inAdBreak || hasAdSignal(pending)) {' + L +
+          '                        inAdBreak = false;' + L +
+          '                        pending.clear();' + L +
+          '                        changed = true;' + L +
+          '                        continue;' + L +
+          '                    }' + L +
+          '                }')
+    if t.count(a2) != 1:
+        fail('广告守卫锚点②未命中 %d' % t.count(a2), p)
+    b2 = ('                if (item.startsWith(TAG_CUE_IN)) {' + L +
+          '                    if (inAdBreak || hasAdSignal(pending)) {' + L +
+          '                        inAdBreak = false;' + L +
+          '                        pending.clear();' + L +
+          '                        adBuffer.clear();   // tkU209：CUE-IN 到了，暂存的分片确认是广告，真删' + L +
+          '                        adSegCount = 0;' + L +
+          '                        changed = true;' + L +
+          '                        continue;' + L +
+          '                    }' + L +
+          '                }')
+    t = t.replace(a2, b2, 1)
+
+    # ── ③ 广告段开始：清上一段残留 ────────────────────────────────
+    a3 = ('                if (isAdBreakStart(item)) {' + L +
+          '                    flush(sb, pending);' + L +
+          '                    inAdBreak = true;' + L +
+          '                    pending.add(raw);' + L +
+          '                    changed = true;' + L +
+          '                    continue;' + L +
+          '                }')
+    if t.count(a3) != 1:
+        fail('广告守卫锚点③未命中 %d' % t.count(a3), p)
+    b3 = ('                if (isAdBreakStart(item)) {' + L +
+          '                    flush(sb, pending);' + L +
+          '                    inAdBreak = true;' + L +
+          '                    adBuffer.clear();   // tkU209：新广告段开始，清掉上一段的暂存' + L +
+          '                    adSegCount = 0;' + L +
+          '                    pending.add(raw);' + L +
+          '                    changed = true;' + L +
+          '                    continue;' + L +
+          '                }')
+    t = t.replace(a3, b3, 1)
+
+    # ── ④ 广告段内的标签行：也进暂存 ──────────────────────────────
+    a4 = ('                if (inAdBreak) {' + L +
+          '                    pending.add(raw);' + L +
+          '                    changed = true;' + L +
+          '                    continue;' + L +
+          '                }')
+    if t.count(a4) != 1:
+        fail('广告守卫锚点④未命中 %d' % t.count(a4), p)
+    b4 = ('                if (inAdBreak) {' + L +
+          '                    pending.add(raw);' + L +
+          '                    adBuffer.add(raw);   // tkU209：标签行一并暂存，误判时能原样还回去' + L +
+          '                    changed = true;' + L +
+          '                    continue;' + L +
+          '                }')
+    t = t.replace(a4, b4, 1)
+
+    # ── ⑤ 分片丢弃：改成先暂存 + 超限回滚 ────────────────────────
+    a5 = ('            if (inAdBreak || hasAdSignal(pending) || isAdSegmentUri(item) || hasAdDomain(item)) {' + L +
+          '                pending.clear();' + L +
+          '                currentAdCount += 1;' + L +
+          '                changed = true;' + L +
+          '                continue;' + L +
+          '            }')
+    if t.count(a5) != 1:
+        fail('广告守卫锚点⑤未命中 %d' % t.count(a5), p)
+    b5 = ('            if (inAdBreak || hasAdSignal(pending) || isAdSegmentUri(item) || hasAdDomain(item)) {' + L +
+          '                if (inAdBreak) {' + L +
+          '                    adSegCount++;' + L +
+          '                    if (adSegCount > adSegLimit) {' + L +
+          '                        // tkU209：60 片还没等到 CUE-IN，判定标记不配对 —— 暂存原样放回，别删正片' + L +
+          '                        flush(sb, pending);' + L +
+          '                        for (String keep : adBuffer) sb.append(keep).append("\\n");' + L +
+          '                        adBuffer.clear();' + L +
+          '                        adSegCount = 0;' + L +
+          '                        inAdBreak = false;' + L +
+          '                        pending.clear();' + L +
+          '                        sb.append(raw).append("\\n");' + L +
+          '                        continue;' + L +
+          '                    }' + L +
+          '                    adBuffer.add(raw);' + L +
+          '                }' + L +
+          '                pending.clear();' + L +
+          '                currentAdCount += 1;' + L +
+          '                changed = true;' + L +
+          '                continue;' + L +
+          '            }')
+    t = t.replace(a5, b5, 1)
+
+    # ── ⑥ 文件尾仍未闭合：恢复 + 撤计数 ──────────────────────────
+    a6 = ('        if (!inAdBreak) flush(sb, pending);' + L +
+          '        return changed ? sb.toString() : line;')
+    if t.count(a6) != 1:
+        fail('广告守卫锚点⑥未命中 %d' % t.count(a6), p)
+    b6 = ('        if (!inAdBreak) flush(sb, pending);' + L +
+          '        else {' + L +
+          '            // tkU209：整条播完都没等到 CUE-IN —— 当误判，暂存的分片全放回去，计数撤回' + L +
+          '            flush(sb, pending);' + L +
+          '            for (String keep : adBuffer) sb.append(keep).append("\\n");' + L +
+          '            adBuffer.clear();' + L +
+          '            currentAdCount = Math.max(0, currentAdCount - adSegCount);' + L +
+          '        }' + L +
+          '        return changed ? sb.toString() : line;')
+    t = t.replace(a6, b6, 1)
+
+    write_text(p, t)
+    log('  + 广告段守卫：CUE-OUT 未闭合不再吞正片（暂存→确认才删/超限回滚）')
+
+
+def apply_hls_url_widen():
+    """U209：放宽 m3u8 识别，别让非 .m3u8 结尾的 HLS 直接跳过剔除。
+
+    现在 playUrl 的判据是 url.contains(".m3u8") —— 源站常见写法 `.../hls/xxx/index`、
+    `.../playlist?sign=xxx`、`...type=m3u8` 全都不含 .m3u8，于是直接 goPlayUrl，
+    广告剔除一次都没跑。用户看到的现象就是「别人家去了，咱这没去」。
+    处置：判据换成 tkLooksHls（.m3u8 / m3u8 / /hls/ / type=hls），其余流程不变；
+    真不是 HLS 的话 purify 里 `#EXTM3U` 校验会返回 null，回退原内容，不会误伤。
+    """
+    L = chr(10)
+    pf = jp('app/src/main/java/com/github/tvbox/osc/ui/fragment/PlayFragment.java')
+    t = read_text(pf)
+    if 'tkU209h' in t:
+        log('  = HLS 识别放宽已在（幂等跳过）')
+        return
+
+    a1 = '    void playUrl(String url, HashMap<String, String> headers) {'
+    if t.count(a1) != 1:
+        fail('HLS 识别锚点①未命中 %d' % t.count(a1), pf)
+    b1 = ('    /** tkU209h：源站的 HLS 常常不带 .m3u8 后缀（/hls/xxx/index、playlist?sign=、type=m3u8），' + L +
+          '     *  原来只认 .m3u8，这类地址直接跳过广告剔除。这里放宽判据；不是 HLS 的话' + L +
+          '     *  purify() 里的 #EXTM3U 校验会返回 null，回退原文，不会误伤。 */' + L +
+          '    private static boolean tkLooksHls(String u) {' + L +
+          '        if (u == null || u.length() == 0) return false;' + L +
+          '        String s = u.toLowerCase();' + L +
+          '        if (s.contains(".m3u8") || s.contains("m3u8")) return true;' + L +
+          '        if (s.contains("/hls/") || s.contains("type=hls") || s.contains("format=hls")) return true;' + L +
+          '        return false;' + L +
+          '    }' + L + L + a1)
+    t = t.replace(a1, b1, 1)
+
+    a2 = ('        if (url.startsWith("http://127.0.0.1") || !url.contains(".m3u8")) {' + L +
+          '            goPlayUrl(url,headers);' + L +
+          '            return;' + L +
+          '        }')
+    if t.count(a2) != 1:
+        fail('HLS 识别锚点②未命中 %d' % t.count(a2), pf)
+    b2 = ('        if (url.startsWith("http://127.0.0.1") || !tkLooksHls(url)) {   // tkU209h：放宽 HLS 识别' + L +
+          '            goPlayUrl(url,headers);' + L +
+          '            return;' + L +
+          '        }')
+    t = t.replace(a2, b2, 1)
+
+    write_text(pf, t)
+    log('  + HLS 识别放宽：/hls/ 与 type=m3u8 这些地址不再跳过剔除')
+
+
+
+# ============================================================================
+# U210：解析慢的两处真实开销 —— DNS 无缓存（每个请求都重新问一遍）+ DoH 缺 bootstrap
+#      以及 DNS 下拉列表被外部配置置空后回落到内置（阿里/腾讯/360）
+# ============================================================================
+
+def apply_dns_cache():
+    """U210：OkDns 一次结果都不缓存，每个请求都重新解析域名。
+
+    OkDns.lookup 里直接 `dns.lookup(get(hostname))`，没有缓存：
+      · 选着 DoH 时，每次解析都是一次 HTTPS 往返（100~300ms）；
+      · 首页一次要拿 分类/列表/详情/播放 好几个域名，每个都重解析一遍；
+      · 播放时 EXO/MPV 还要再取 m3u8 和分片，又是一轮。
+    用户感觉到的「解析慢」，很大一块是叠在这里的，跟源站快不快没关系。
+    处置：加 90 秒解析缓存（按 hostname，命中直接返回 IP 列表）。
+    """
+    L = chr(10)
+    p = jp('app/src/main/java/com/github/catvod/net/OkDns.java')
+    t = read_text(p)
+    if 'tkU210d' in t:
+        log('  = DNS 缓存已在（幂等跳过）')
+        return
+
+    a1 = '    private final ConcurrentHashMap<String, String> hosts = new ConcurrentHashMap<>();'
+    if t.count(a1) != 1:
+        fail('DNS 缓存锚点①未命中 %d' % t.count(a1), p)
+    b1 = (a1 + L +
+          '    // tkU210d：解析结果缓存 90 秒 —— 同一批请求反复问 DNS 是纯浪费，DoH 每次都是 HTTPS 往返' + L +
+          '    private static final long TK_DNS_TTL_MS = 90_000L;' + L +
+          '    private final ConcurrentHashMap<String, List<InetAddress>> tkCache = new ConcurrentHashMap<>();' + L +
+          '    private final ConcurrentHashMap<String, Long> tkCacheAt = new ConcurrentHashMap<>();')
+    t = t.replace(a1, b1, 1)
+
+    a2 = ('    public void clear() {' + L +
+          '        hosts.clear();' + L +
+          '    }')
+    if t.count(a2) != 1:
+        fail('DNS 缓存锚点②未命中 %d' % t.count(a2), p)
+    b2 = ('    public void clear() {' + L +
+          '        hosts.clear();' + L +
+          '        tkCache.clear();   // tkU210d：hosts 换了，解析缓存一起作废' + L +
+          '        tkCacheAt.clear();' + L +
+          '    }')
+    t = t.replace(a2, b2, 1)
+
+    a3 = ('    public List<InetAddress> lookup(@NonNull String hostname) throws UnknownHostException {' + L +
+          '        Dns dns = OkGoHelper.dnsOverHttps != null ? OkGoHelper.dnsOverHttps : Dns.SYSTEM;' + L +
+          '        return dns.lookup(get(hostname));' + L +
+          '    }')
+    if t.count(a3) != 1:
+        fail('DNS 缓存锚点③未命中 %d' % t.count(a3), p)
+    b3 = ('    public List<InetAddress> lookup(@NonNull String hostname) throws UnknownHostException {' + L +
+          '        String tkTarget = get(hostname);' + L +
+          '        long tkNow = System.currentTimeMillis();' + L +
+          '        List<InetAddress> tkHit = tkCache.get(tkTarget);' + L +
+          '        Long tkAt = tkCacheAt.get(tkTarget);' + L +
+          '        if (tkHit != null && tkAt != null && tkNow - tkAt < TK_DNS_TTL_MS) return tkHit;   // tkU210d：命中缓存' + L +
+          '        Dns dns = OkGoHelper.dnsOverHttps != null ? OkGoHelper.dnsOverHttps : Dns.SYSTEM;' + L +
+          '        List<InetAddress> tkRes = dns.lookup(tkTarget);' + L +
+          '        if (tkRes != null && !tkRes.isEmpty()) {' + L +
+          '            tkCache.put(tkTarget, tkRes);' + L +
+          '            tkCacheAt.put(tkTarget, tkNow);' + L +
+          '        }' + L +
+          '        return tkRes;' + L +
+          '    }')
+    t = t.replace(a3, b3, 1)
+
+    write_text(p, t)
+    log('  + DNS 解析缓存：同域名 90 秒内只问一次')
+
+
+def apply_doh_bootstrap_and_fallback():
+    """U210：DoH 自己也要先解析一次域名才能连上。
+
+    现在腾讯 DoH 被特意排除在 bootstrap 之外（`!dohUrl.equals("https://doh.pub/dns-query")`），
+    结果 doh.pub 还是得走系统 DNS —— 系统 DNS 慢或被污染，DoH 反而更慢，用户看到的就是
+    「选了 DNS 也没变快」。阿里那条则依赖配置里带 ips，不带就没有 bootstrap。
+    处置：
+      ① 腾讯 doh.pub 固定给 1.12.12.12 / 120.53.53.53 做 bootstrap；
+      ② 阿里 dns.alidns.com 固定给 223.5.5.5 / 223.6.6.6；
+      ③ 配置里 doh 列表为空时回落到内置（腾讯/阿里/360），别只剩一个「关闭」。
+    """
+    L = chr(10)
+    p = jp('app/src/main/java/com/github/tvbox/osc/util/OkGoHelper.java')
+    t = read_text(p)
+    if 'tkU210b' in t:
+        log('  = DoH bootstrap 已在（幂等跳过）')
+        return
+
+    # ③ 空列表回落：setDnsList 与 initDnsOverHttps 两处 parse 行完全相同，按出现顺序各插一次
+    parse_line = '        JsonArray jsonArray = JsonParser.parseString(json).getAsJsonArray();'
+    ins = '        if (jsonArray.size() == 0) jsonArray = JsonParser.parseString(dnsConfigJson).getAsJsonArray();   // tkU210b：配置给了空列表就回落地内置'
+    parts = t.split(parse_line)
+    if len(parts) < 4:
+        fail('DoH 锚点：parse 行少于 3 处（%d）' % (len(parts) - 1), p)
+    out = parts[0]
+    for seg in parts[1:]:
+        out += parse_line + L + ins + seg
+    t = out
+
+    # ①② bootstrap 固定 IP，替掉「腾讯排除」的老逻辑
+    a3 = ('        dnsOverHttps = new DnsOverHttps.Builder().client(dohClient).url(dohUrl.isEmpty() ? null : HttpUrl.get(dohUrl)).bootstrapDnsHosts((ips!=null && !dohUrl.equals("https://doh.pub/dns-query"))?DohIps(ips):null).build();')
+    if t.count(a3) != 1:
+        fail('DoH 锚点③未命中 %d' % t.count(a3), p)
+    b3 = ('        // tkU210b：DoH 服务器自己也要先解析域名，bootstrap 留空就等于把这一步交回系统 DNS' + L +
+          '        JsonArray tkBoot = ips;' + L +
+          '        if (tkBoot == null || tkBoot.size() == 0) {' + L +
+          '            if (dohUrl.contains("doh.pub")) tkBoot = JsonParser.parseString("[\\"1.12.12.12\\",\\"120.53.53.53\\"]").getAsJsonArray();' + L +
+          '            else if (dohUrl.contains("alidns")) tkBoot = JsonParser.parseString("[\\"223.5.5.5\\",\\"223.6.6.6\\"]").getAsJsonArray();' + L +
+          '        }' + L +
+          '        dnsOverHttps = new DnsOverHttps.Builder().client(dohClient).url(dohUrl.isEmpty() ? null : HttpUrl.get(dohUrl)).bootstrapDnsHosts(tkBoot == null ? null : DohIps(tkBoot)).build();')
+    t = t.replace(a3, b3, 1)
+
+    write_text(p, t)
+    log('  + DoH bootstrap 固定 IP（腾讯/阿里）+ 空列表回落地内置')
+
+
+
+# ============================================================================
+# U211：旋转后画面比例被抽长 —— 竖屏排版没人管（mpv 甩给 View 层、View 层又跳过 mpv）
+# ============================================================================
+
+def apply_rotate_aspect_fix():
+    """U211：横屏切竖屏后画面被拉伸变形。
+
+    链路是这样的：
+      · MpvKernelPlayer.applyScale() 里 keepaspect=false、video-aspect-override=no，
+        注释写明「比例/裁剪/填充全部交给 View 层，既 U161 的决定」；
+      · 而 VideoView.tkApplyPortraitFit() 第一行偏偏是
+        `if (mMediaPlayer instanceof AspectControlPlayer) return;` —— 认为 mpv 自己在 surface 里排版。
+    两边互相甩锅：用 MPV 内核时，竖屏没有任何一层在做等比排版，画面就被拉满容器 → 抽长。
+    横屏看着正常，是因为横屏容器本身就是视频比例附近，拉伸不明显。
+
+    另外三个连带问题：
+      ① 横屏回到 MATCH_PARENT 的分支缺失，竖屏留下的固定宽高会带进横屏；
+      ② 视频尺寸还是 0（刚起播/刚切内核）时直接 return，视图保持上一次的固定宽高；
+      ③ onSizeChanged 里立刻量，旋转那一帧父容器尺寸还是旧方向的，量出来是错的。
+
+    处置：取消对 MPV 的跳过（mpv 已明确把排版交给 View 层）、横屏与尺寸未知时复位
+    MATCH_PARENT、旋转与尺寸变化后延迟补量一次，并补刷渲染层的视频尺寸。
+    """
+    L = chr(10)
+    p = jp('player/src/main/java/xyz/doikki/videoplayer/player/VideoView.java')
+    t = read_text(p)
+    if 'tkU211' in t:
+        log('  = 旋转比例修复已在（幂等跳过）')
+        return
+
+    # ① 取消「MPV 自己排版」的跳过
+    a1 = '            if (mMediaPlayer instanceof AspectControlPlayer) return;   // MPV 自己在 surface 里排版'
+    if t.count(a1) != 1:
+        fail('旋转比例锚点①未命中 %d' % t.count(a1), p)
+    b1 = ('            // tkU211：这里原来对 MPV（AspectControlPlayer）直接 return，理由是「mpv 自己在 surface 里排版」；' + L +
+          '            // 但 U161 起 mpv 已经 keepaspect=false、video-aspect-override=no，排版明确交给了 View 层。' + L +
+          '            // 两边都以为对方在管，结果只有 MPV 在竖屏下没有任何等比排版 → 画面抽长。所以不再跳过。')
+    t = t.replace(a1, b1, 1)
+
+    # ③ 视频尺寸未知时复位 MATCH_PARENT，不要留着上一次的固定宽高
+    a3 = '            if (vw <= 0 || vh <= 0) return;'
+    if t.count(a3) != 1:
+        fail('旋转比例锚点③未命中 %d' % t.count(a3), p)
+    b3 = ('            if (vw <= 0 || vh <= 0) {' + L +
+          '                // tkU211：尺寸还没拿到，先把固定宽高复位，交给渲染层等比，别沿用上一轮的值' + L +
+          '                android.view.ViewGroup.LayoutParams lpz = getLayoutParams();' + L +
+          '                if (lpz != null && (lpz.width != android.view.ViewGroup.LayoutParams.MATCH_PARENT' + L +
+          '                        || lpz.height != android.view.ViewGroup.LayoutParams.MATCH_PARENT)) {' + L +
+          '                    lpz.width = android.view.ViewGroup.LayoutParams.MATCH_PARENT;' + L +
+          '                    lpz.height = android.view.ViewGroup.LayoutParams.MATCH_PARENT;' + L +
+          '                    setLayoutParams(lpz);' + L +
+          '                    requestLayout();' + L +
+          '                }' + L +
+          '                return;' + L +
+          '            }')
+    t = t.replace(a3, b3, 1)
+
+    # ② 横屏复位 MATCH_PARENT
+    a2 = ('            boolean portrait = getResources().getConfiguration().orientation' + L +
+          '                    == android.content.res.Configuration.ORIENTATION_PORTRAIT;' + L +
+          '            if (!portrait) return;' + L +
+          '            android.view.ViewGroup.LayoutParams lp = getLayoutParams();' + L +
+          '            if (lp == null) return;')
+    if t.count(a2) != 1:
+        fail('旋转比例锚点②未命中 %d' % t.count(a2), p)
+    b2 = ('            boolean portrait = getResources().getConfiguration().orientation' + L +
+          '                    == android.content.res.Configuration.ORIENTATION_PORTRAIT;' + L +
+          '            android.view.ViewGroup.LayoutParams lp = getLayoutParams();' + L +
+          '            if (lp == null) return;' + L +
+          '            if (!portrait) {   // tkU211：回到横屏，先复位，别把竖屏留下的固定宽高带过去' + L +
+          '                if (lp.width != android.view.ViewGroup.LayoutParams.MATCH_PARENT' + L +
+          '                        || lp.height != android.view.ViewGroup.LayoutParams.MATCH_PARENT) {' + L +
+          '                    lp.width = android.view.ViewGroup.LayoutParams.MATCH_PARENT;' + L +
+          '                    lp.height = android.view.ViewGroup.LayoutParams.MATCH_PARENT;' + L +
+          '                    setLayoutParams(lp);' + L +
+          '                    requestLayout();' + L +
+          '                }' + L +
+          '                return;' + L +
+          '            }')
+    t = t.replace(a2, b2, 1)
+
+    # ④ onSizeChanged：旋转当帧父容器还是旧尺寸，延迟补量一次
+    a4 = ('    protected void onSizeChanged(int w, int h, int oldw, int oldh) {' + L +
+          '        super.onSizeChanged(w, h, oldw, oldh);' + L +
+          '        if (w != oldw || h != oldh) tkApplyPortraitFit(mVideoSize[0], mVideoSize[1]);' + L +
+          '    }')
+    if t.count(a4) != 1:
+        fail('旋转比例锚点④未命中 %d' % t.count(a4), p)
+    b4 = ('    protected void onSizeChanged(int w, int h, int oldw, int oldh) {' + L +
+          '        super.onSizeChanged(w, h, oldw, oldh);' + L +
+          '        if (w == oldw && h == oldh) return;' + L +
+          '        tkApplyPortraitFit(mVideoSize[0], mVideoSize[1]);' + L +
+          '        // tkU211：旋转这一帧父容器尺寸还是旧方向的，量出来是错的 —— 布局稳定后再量一次' + L +
+          '        post(new Runnable() {' + L +
+          '            @Override' + L +
+          '            public void run() {' + L +
+          '                tkApplyPortraitFit(mVideoSize[0], mVideoSize[1]);' + L +
+          '                tkAspectRefresh();   // 让渲染层按新尺寸重刷一次视频宽高与比例档' + L +
+          '            }' + L +
+          '        });' + L +
+          '        postDelayed(new Runnable() {' + L +
+          '            @Override' + L +
+          '            public void run() {' + L +
+          '                tkApplyPortraitFit(mVideoSize[0], mVideoSize[1]);' + L +
+          '            }' + L +
+          '        }, 280);' + L +
+          '    }' + L + L +
+          '    /** tkU211：方向真的变了就先复位布局，再按新方向重算比例。 */' + L +
+          '    @Override' + L +
+          '    protected void onConfigurationChanged(android.content.res.Configuration newConfig) {' + L +
+          '        super.onConfigurationChanged(newConfig);' + L +
+          '        try {' + L +
+          '            android.view.ViewGroup.LayoutParams lp = getLayoutParams();' + L +
+          '            if (lp != null) {' + L +
+          '                lp.width = android.view.ViewGroup.LayoutParams.MATCH_PARENT;' + L +
+          '                lp.height = android.view.ViewGroup.LayoutParams.MATCH_PARENT;' + L +
+          '                setLayoutParams(lp);' + L +
+          '            }' + L +
+          '        } catch (Throwable ignored) {' + L +
+          '        }' + L +
+          '        post(new Runnable() {' + L +
+          '            @Override' + L +
+          '            public void run() {' + L +
+          '                tkApplyPortraitFit(mVideoSize[0], mVideoSize[1]);' + L +
+          '                tkAspectRefresh();' + L +
+          '            }' + L +
+          '        });' + L +
+          '    }')
+    t = t.replace(a4, b4, 1)
+
+    write_text(p, t)
+    log('  + 旋转比例：竖屏由 View 层统一排版（不再跳过 MPV），横屏复位，旋转后延迟补量')
+
+
+
+# ============================================================================
+# U212：竖→横之后底栏彻底不出来（画面正常但没有任何 UI）+ 第二次旋转画面变形
+# ============================================================================
+
+def apply_rotate_ui_recover():
+    """U212：竖屏切回横屏，底部菜单栏再也不显示，只剩画面。
+
+    链路：底栏显隐只有一个开关 —— mBottomRoot 的 visibility。
+      · 横屏正常播放时，触摸后 3 秒自动 hideBottom() → mBottomRoot=GONE；
+      · 点「旋屏」变竖屏，用户摸屏幕 → showBottom() → 显示正常（所以横→竖是好的）；
+      · 再点回横屏：这一次旋转期间没有任何地方调用 showBottom()，
+        onSizeChanged 里只刷新了「按钮该不该显示」（initLandscapePortraitBtnInfo），
+        没有把已被 hide 的 mBottomRoot 拉回来 → 停在 GONE，点屏幕也没反应（触摸在旋转后
+        的 myRunnable 状态里被吞）。用户看到的就是「只有画面，什么都不显示」。
+    处置：onSizeChanged 之后（布局稳定时）做一次旋转恢复：菜单按新方向重排 + 强制把底栏
+    拉回可见 + 重置触摸自动隐藏计时，跑两轮（0ms / 420ms）兜住布局晚到。
+    """
+    L = chr(10)
+    p = jp('app/src/main/java/com/github/tvbox/osc/player/controller/VodController.java')
+    t = read_text(p)
+    if 'tkU212' in t:
+        log('  = 旋转底栏恢复已在（幂等跳过）')
+        return
+
+    a1 = ('    @Override' + L +
+          '    protected void onSizeChanged(int w, int h, int oldw, int oldh) {' + L +
+          '        super.onSizeChanged(w, h, oldw, oldh);' + L +
+          '        initLandscapePortraitBtnInfo();' + L +
+          '        tkAdaptiveUi();' + L +
+          '    }')
+    if t.count(a1) != 1:
+        fail('旋转底栏锚点①未命中 %d' % t.count(a1), p)
+    b1 = ('    @Override' + L +
+          '    protected void onSizeChanged(int w, int h, int oldw, int oldh) {' + L +
+          '        super.onSizeChanged(w, h, oldw, oldh);' + L +
+          '        initLandscapePortraitBtnInfo();' + L +
+          '        tkAdaptiveUi();' + L +
+          '        tkScheduleRotateRecover();   // tkU212：旋转后把底栏拉回来' + L +
+          '    }' + L + L +
+          '    /** tkU212：旋转后底栏常停在 GONE（上一次方向自动隐藏留下的），这里强制恢复。 */' + L +
+          '    private void tkScheduleRotateRecover() {' + L +
+          '        try {' + L +
+          '            post(new Runnable() {' + L +
+          '                @Override' + L +
+          '                public void run() {' + L +
+          '                    tkRotateRecover();' + L +
+          '                }' + L +
+          '            });' + L +
+          '            postDelayed(new Runnable() {' + L +
+          '                @Override' + L +
+          '                public void run() {' + L +
+          '                    tkRotateRecover();' + L +
+          '                }' + L +
+          '            }, 420);' + L +
+          '        } catch (Throwable ignored) {' + L +
+          '        }' + L +
+          '    }' + L + L +
+          '    private void tkRotateRecover() {' + L +
+          '        try {' + L +
+          '            initLandscapePortraitBtnInfo();' + L +
+          '            tkAdaptiveUi();' + L +
+          '            mHandler.removeMessages(1003);   // 撤掉待执行的「隐藏底栏」' + L +
+          '            if (mBottomRoot != null) mBottomRoot.setVisibility(VISIBLE);' + L +
+          '            if (mTopRoot1 != null) mTopRoot1.setVisibility(VISIBLE);' + L +
+          '            if (mTopRoot2 != null) mTopRoot2.setVisibility(VISIBLE);' + L +
+          '            if (mTopBar != null) mTopBar.setVisibility(VISIBLE);' + L +
+          '            showBottom();' + L +
+          '            try {' + L +
+          '                myHandle.removeCallbacks(myRunnable);' + L +
+          '                myHandle.postDelayed(myRunnable, myHandleSeconds);   // 重新计时自动隐藏' + L +
+          '            } catch (Throwable ignored) {' + L +
+          '            }' + L +
+          '        } catch (Throwable ignored) {' + L +
+          '        }' + L +
+          '    }')
+    t = t.replace(a1, b1, 1)
+
+    write_text(p, t)
+    log('  + 旋转底栏恢复：方向变化后强制 showBottom + 重置自动隐藏计时（0ms/420ms 两轮）')
+
+
+def apply_rotate_aspect_reapply():
+    """U212：第二次旋转（竖→横）画面变形 —— 比例只在第一次方向变化时刷了一遍。
+
+    U211 已经在 onConfigurationChanged 里复位布局并 post 一次补量，但竖→横这一步，
+    视频宽高与渲染层的 surface 尺寸要落后一两帧才稳定，只刷一次还是会按旧值排版（画面拉长）。
+    处置：补一次 300ms 的延迟重刷（布局稳定后再按真实宽高比量一次）。
+    """
+    L = chr(10)
+    p = jp('player/src/main/java/xyz/doikki/videoplayer/player/VideoView.java')
+    t = read_text(p)
+    if 'tkU212' in t:
+        log('  = 旋转比例补刷已在（幂等跳过）')
+        return
+
+    a1 = ('        post(new Runnable() {' + L +
+          '            @Override' + L +
+          '            public void run() {' + L +
+          '                tkApplyPortraitFit(mVideoSize[0], mVideoSize[1]);' + L +
+          '                tkAspectRefresh();' + L +
+          '            }' + L +
+          '        });' + L +
+          '    }' + L + L +
+          '    @Override' + L +
+          '    public void onVideoSizeChanged(int videoWidth, int videoHeight) {')
+    if t.count(a1) != 1:
+        fail('旋转补刷锚点①未命中 %d' % t.count(a1), p)
+    b1 = ('        post(new Runnable() {' + L +
+          '            @Override' + L +
+          '            public void run() {' + L +
+          '                tkApplyPortraitFit(mVideoSize[0], mVideoSize[1]);' + L +
+          '                tkAspectRefresh();' + L +
+          '            }' + L +
+          '        });' + L +
+          '        // tkU212：竖→横这一步，视频宽高与 surface 尺寸要晚一两帧才稳定，再补一次' + L +
+          '        postDelayed(new Runnable() {' + L +
+          '            @Override' + L +
+          '            public void run() {' + L +
+          '                tkApplyPortraitFit(mVideoSize[0], mVideoSize[1]);' + L +
+          '                tkAspectRefresh();' + L +
+          '            }' + L +
+          '        }, 300);' + L +
+          '    }' + L + L +
+          '    @Override' + L +
+          '    public void onVideoSizeChanged(int videoWidth, int videoHeight) {')
+    t = t.replace(a1, b1, 1)
+
+    write_text(p, t)
+    log('  + 旋转比例补刷：方向变化后额外 300ms 再按真实宽高比量一次')
+
+
+
+# ============================================================================
+# U213：内核入口收敛成一个 —— 设置页/底栏只有「自动 / EXO / MPV」三项，顺序固定
+# ============================================================================
+
+def apply_single_kernel_entry():
+    """U213：内核选项收敛成一套入口。
+
+    现状：内核列表来自 PlayerHelper.getPlayersExistInfo()，里面既有内置三项，
+    也把 MX / Reex / Kodi / VLC / 远程投屏这些「外播应用」混在里面 —— 只要手机上装了，
+    列表就长出一堆别的项，设置页和播放页底栏的「播放器」按钮各弹一份。
+    用户看到的就是「内核怎么这么多、到底哪个算一个」。
+
+    MPV 与 EXO 的底层没法真的合成一个（两套完全不同的解码栈）。能统一的是「入口」：
+    只留 自动 / EXO / MPV 三项，顺序写死，选择结果、显示名、实际内核映射三处共用一份；
+    自动 = EXO 优先，播不动自动换 MPV（U205 的 tkAutoEngineSwitch 已经在做）。
+    """
+    L = chr(10)
+    p = jp('app/src/main/java/com/github/tvbox/osc/util/PlayerHelper.java')
+    t = read_text(p)
+    if 'tkU213' in t:
+        log('  = 内核入口收敛已在（幂等跳过）')
+        return
+
+    a1 = ('    public static HashMap<Integer, Boolean> getPlayersExistInfo() {' + L +
+          '        if (mPlayersExistInfo == null) {' + L +
+          '            HashMap<Integer, Boolean> playersExist = new HashMap<>();')
+    if t.count(a1) != 1:
+        fail('内核入口锚点①未命中 %d' % t.count(a1), p)
+    b1 = ('    public static HashMap<Integer, Boolean> getPlayersExistInfo() {' + L +
+          '        if (mPlayersExistInfo == null) {' + L +
+          '            // tkU213：内核入口只留「自动 / EXO / MPV」，顺序用 LinkedHashMap 写死；' + L +
+          '            // 外播应用（MX/Reex/Kodi/VLC/远程）不再进这个列表，避免设置页与底栏各弹一份杂项。' + L +
+          '            HashMap<Integer, Boolean> playersExist = new java.util.LinkedHashMap<>();')
+    t = t.replace(a1, b1, 1)
+
+    a2 = ('            playersExist.put(1, false);   // tk：IJK 已并入 MPV（库已移除）' + L +
+          '            playersExist.put(2, true);    // tk：手动可强制 EXO' + L +
+          '            playersExist.put(3, MpvKernelPlayer.isSupported(com.github.tvbox.osc.base.App.getInstance()));   // tk：MPV 回到手动可选' + L +
+          '            playersExist.put(4, true);   // tk：自动（EXO 优先，播不动换 MPV）' + L +
+          '            playersExist.put(10, MXPlayer.getPackageInfo() != null);' + L +
+          '            playersExist.put(11, ReexPlayer.getPackageInfo() != null);' + L +
+          '            playersExist.put(12, Kodi.getPackageInfo() != null);' + L +
+          '            playersExist.put(13, RemoteTVBox.getAvalible() != null);' + L +
+          '            playersExist.put(14, VlcPlayer.getPackageInfo() != null);' + L)
+    if t.count(a2) != 1:
+        fail('内核入口锚点②未命中 %d' % t.count(a2), p)
+    b2 = ('            playersExist.put(4, true);   // tkU213：自动（EXO 优先，播不动换 MPV）—— 放第一项' + L +
+          '            playersExist.put(2, true);   // tkU213：强制 EXO' + L +
+          '            playersExist.put(3, MpvKernelPlayer.isSupported(com.github.tvbox.osc.base.App.getInstance()));   // tkU213：强制 MPV' + L)
+    t = t.replace(a2, b2, 1)
+
+    write_text(p, t)
+    log('  + 内核入口收敛：自动 / EXO / MPV 三项，顺序固定，外播项不进列表')
+
+
+
+# ============================================================================
+# U214：IPv4 与 IPv6 全都要 —— 两族都留在候选里，交错排序 + 收紧单次连接超时
+# ============================================================================
+
+def apply_dns_dual_stack_interleave():
+    """U214：让 IPv4 / IPv6 两族同时保留，并让「哪个先试」变成可控。
+
+    事实（改前）：
+      · 解析层本来就双栈：DoH 先查 A 再查 AAAA，系统 DNS 按 RFC6724 排；
+      · 但 OkHttp 3.12 是**串行拨号**（没有 Happy Eyeballs 并行赛跑）：
+        列表第一条不通，就得等满 connectTimeout（30 秒）才轮到下一条；
+      · 而 DoH 把 IPv4 全排在前面、系统 DNS 常把 IPv6 排前面 —— 谁先谁后取决于
+        走了哪条 DNS，用户体感就是「有时秒开、有时卡几秒」。
+    处置：解析结果按「IPv4 先、IPv6 紧随、两族交替」重排（v4[0], v6[0], v4[1], v6[1]…）。
+      · 两族一个都不丢，纯 IPv6 域名照旧能用；
+      · 覆盖率最高的 IPv4 打头，IPv6 紧接其后，第一条不通只等一次短连接超时就落到另一族。
+    注：OkHttp 3 的拨号器改不了，所以这不等同于并行 Happy Eyeballs；
+        真正保底的是下一条「连接超时收紧」。
+    """
+    L = chr(10)
+    p = jp('app/src/main/java/com/github/catvod/net/OkDns.java')
+    t = read_text(p)
+    if 'tkU214' in t:
+        log('  = 双栈交错排序已在（幂等跳过）')
+        return
+
+    a1 = ('        Dns dns = OkGoHelper.dnsOverHttps != null ? OkGoHelper.dnsOverHttps : Dns.SYSTEM;' + L +
+          '        List<InetAddress> tkRes = dns.lookup(tkTarget);' + L +
+          '        if (tkRes != null && !tkRes.isEmpty()) {' + L +
+          '            tkCache.put(tkTarget, tkRes);' + L +
+          '            tkCacheAt.put(tkTarget, tkNow);' + L +
+          '        }' + L +
+          '        return tkRes;')
+    if t.count(a1) != 1:
+        fail('双栈锚点①未命中 %d' % t.count(a1), p)
+    b1 = ('        Dns dns = OkGoHelper.dnsOverHttps != null ? OkGoHelper.dnsOverHttps : Dns.SYSTEM;' + L +
+          '        List<InetAddress> tkRes = dns.lookup(tkTarget);' + L +
+          '        tkRes = tkInterleave(tkRes);   // tkU214：IPv4/IPv6 两族都留，交错排序' + L +
+          '        if (tkRes != null && !tkRes.isEmpty()) {' + L +
+          '            tkCache.put(tkTarget, tkRes);' + L +
+          '            tkCacheAt.put(tkTarget, tkNow);' + L +
+          '        }' + L +
+          '        return tkRes;')
+    t = t.replace(a1, b1, 1)
+
+    a2 = ('    @NonNull' + L +
+          '    @Override' + L +
+          '    public List<InetAddress> lookup(@NonNull String hostname) throws UnknownHostException {')
+    if t.count(a2) != 1:
+        fail('双栈锚点②未命中 %d' % t.count(a2), p)
+    b2 = ('    /** tkU214：两族交错 —— v4[0], v6[0], v4[1], v6[1]…；两族一个都不丢，' + L +
+          '     *  IPv4 打头（覆盖率高），IPv6 紧随（纯 IPv6 域名照旧能走）。 */' + L +
+          '    private static List<InetAddress> tkInterleave(List<InetAddress> in) {' + L +
+          '        if (in == null || in.size() <= 1) return in;' + L +
+          '        List<InetAddress> v4 = new java.util.ArrayList<>();' + L +
+          '        List<InetAddress> v6 = new java.util.ArrayList<>();' + L +
+          '        List<InetAddress> other = new java.util.ArrayList<>();' + L +
+          '        for (InetAddress a : in) {' + L +
+          '            if (a == null) continue;' + L +
+          '            if (a instanceof java.net.Inet4Address) v4.add(a);' + L +
+          '            else if (a instanceof java.net.Inet6Address) v6.add(a);' + L +
+          '            else other.add(a);' + L +
+          '        }' + L +
+          '        List<InetAddress> out = new java.util.ArrayList<>(in.size());' + L +
+          '        int i = 0;' + L +
+          '        while (i < v4.size() || i < v6.size()) {' + L +
+          '            if (i < v4.size()) out.add(v4.get(i));' + L +
+          '            if (i < v6.size()) out.add(v6.get(i));' + L +
+          '            i++;' + L +
+          '        }' + L +
+          '        out.addAll(other);' + L +
+          '        return out;' + L +
+          '    }' + L + L + a2)
+    t = t.replace(a2, b2, 1)
+
+    write_text(p, t)
+    log('  + 双栈交错：IPv4 先 + IPv6 紧接交替，两族都不丢')
+
+
+def apply_connect_timeout_tighten():
+    """U214：串行拨号下，单次连接超时就是「换另一族」的等待成本。
+
+    30 秒意味着：某一族不通时，用户要干等 30 秒才轮到另一个 IP/另一族 ——
+    这就是「解析/起播有时卡好几秒甚至半分钟」的直接来源之一。
+    处置：连接超时 30s → 15s（读/写仍是 30s，不影响慢源下载）。
+    失败会由 retryOnConnectionFailure 机制继续换下一个 IP/族，不会直接播不了。
+    """
+    L = chr(10)
+    p = jp('app/src/main/java/com/github/catvod/net/OkHttp.java')
+    t = read_text(p)
+    if 'tkU214t' in t:
+        log('  = 连接超时收紧已在（幂等跳过）')
+        return
+    a1 = '    private static final long CONNECT_TIMEOUT = TimeUnit.SECONDS.toMillis(30);   // tk：U176 回上游 30s（10s 让慢源大面积连不上）'
+    if t.count(a1) != 1:
+        fail('超时锚点未命中 %d' % t.count(a1), p)
+    b1 = '    private static final long CONNECT_TIMEOUT = TimeUnit.SECONDS.toMillis(15);   // tkU214t：15s —— 一族不通时，换另一族/另一个 IP 的等待成本就是这一个值（读写仍 30s，不影响慢源）'
+    t = t.replace(a1, b1, 1)
+    write_text(p, t)
+    log('  + 连接超时 30s → 15s：不通的地址族快速让位')
+
+
+
+# ============================================================================
+# U215：移动网络 IPv6 优先 → 坏 IPv6 先撞、卡到超时才回落（rose 那套源的典型症状）
+#       处置：IPv4 全部前置、IPv6 全部后置（两族都留），连接超时再收紧到 10s
+# ============================================================================
+
+def apply_ipv4_first_order():
+    """U215：把「两族交错」改成「IPv4 全前置、IPv6 全后置」。
+
+    现场：移动网络默认 IPv6 优先，而 rose 那批站解析出来的 IPv6（Cloudflare
+    2606:4700:3030::…）是坏的 —— 客户端先去连 IPv6，必须等满 connectTimeout 才回落到
+    IPv4，用户看到的就是长时间转圈、最后空白。这类站的 IPv4 其实是通的。
+
+    U214 做的是「交替」（v4[0], v6[0], v4[1]…），交替后第二跳就可能踩到坏 IPv6，
+    在坏 v6 占多数时依旧会先撞一次。现在改成 v4 全部排前面、v6 全部排后面：
+      · 有可用 IPv4 时，一次都不碰 IPv6 —— 这类站立刻正常；
+      · IPv6 一条都没删，纯 IPv6 域名（v4 列表为空）照旧走 v6；
+      · 双栈兼容不变，只是「先试谁」变成确定的 IPv4 优先。
+    """
+    L = chr(10)
+    p = jp('app/src/main/java/com/github/catvod/net/OkDns.java')
+    t = read_text(p)
+    if 'tkU215' in t:
+        log('  = IPv4 前置已在（幂等跳过）')
+        return
+
+    a1 = ('        List<InetAddress> out = new java.util.ArrayList<>(in.size());' + L +
+          '        int i = 0;' + L +
+          '        while (i < v4.size() || i < v6.size()) {' + L +
+          '            if (i < v4.size()) out.add(v4.get(i));' + L +
+          '            if (i < v6.size()) out.add(v6.get(i));' + L +
+          '            i++;' + L +
+          '        }' + L +
+          '        out.addAll(other);' + L +
+          '        return out;')
+    if t.count(a1) != 1:
+        fail('IPv4 前置锚点①未命中 %d' % t.count(a1), p)
+    b1 = ('        // tkU215：IPv4 全部前置、IPv6 全部后置 —— 移动网络 IPv6 优先时，坏 IPv6 会被先撞，' + L +
+          '        // 必须等满连接超时才回落；IPv4 打头就一次都不碰坏 v6。两族仍然一个都不删。' + L +
+          '        List<InetAddress> out = new java.util.ArrayList<>(in.size());' + L +
+          '        out.addAll(v4);' + L +
+          '        out.addAll(v6);' + L +
+          '        out.addAll(other);' + L +
+          '        return out;')
+    t = t.replace(a1, b1, 1)
+
+    # 注释同步，别让后面看代码的人以为还是交替
+    a2 = ('    /** tkU214：两族交错 —— v4[0], v6[0], v4[1], v6[1]…；两族一个都不丢，' + L +
+          '     *  IPv4 打头（覆盖率高），IPv6 紧随（纯 IPv6 域名照旧能走）。 */')
+    if t.count(a2) == 1:
+        b2 = ('    /** tkU215：IPv4 全前置、IPv6 全后置；两族一个都不丢，' + L +
+              '     *  纯 IPv6 域名（v4 为空）照旧走 v6。 */')
+        t = t.replace(a2, b2, 1)
+
+    a3 = '        tkRes = tkInterleave(tkRes);   // tkU214：IPv4/IPv6 两族都留，交错排序'
+    if t.count(a3) == 1:
+        t = t.replace(a3, '        tkRes = tkInterleave(tkRes);   // tkU215：IPv4 前置（坏 IPv6 不再先撞），IPv6 后置兜底', 1)
+
+    write_text(p, t)
+    log('  + IPv4 全前置 / IPv6 全后置：坏 v6 一次都不碰，两族仍都保留')
+
+
+def apply_connect_timeout_10s():
+    """U215：连接超时 15s → 10s。
+
+    只有「v4 全不通、必须落到 v6」或「域名只有 v6」时才会踩到超时；
+    10s 足够建立正常移动网络连接，又比 15s 少等一半。
+    读写超时仍是 30s，慢源下载不受影响。
+    """
+    L = chr(10)
+    p = jp('app/src/main/java/com/github/catvod/net/OkHttp.java')
+    t = read_text(p)
+    if 'tkU215t' in t:
+        log('  = 连接超时 10s 已在（幂等跳过）')
+        return
+    a1 = '    private static final long CONNECT_TIMEOUT = TimeUnit.SECONDS.toMillis(15);   // tkU214t：15s —— 一族不通时，换另一族/另一个 IP 的等待成本就是这一个值（读写仍 30s，不影响慢源）'
+    if t.count(a1) != 1:
+        fail('超时锚点未命中 %d' % t.count(a1), p)
+    b1 = '    private static final long CONNECT_TIMEOUT = TimeUnit.SECONDS.toMillis(10);   // tkU215t：10s —— 只在 v4 全不通、落到 v6 时才踩到；读写仍 30s，不影响慢源'
+    t = t.replace(a1, b1, 1)
+    write_text(p, t)
+    log('  + 连接超时 15s → 10s')
+
+
 def main():
     t_all = time.time()
     print('=' * 78)
@@ -8840,6 +17872,9 @@ def main():
         fail('源码目录不存在或不是目录：%s' % SRC)
     if not os.path.isfile(jp('app/src/main/AndroidManifest.xml')):
         fail('没找到 app/src/main/AndroidManifest.xml，源码目录可能选错了：%s' % SRC)
+    # ────────────────────────────────────────────────────────────────
+    # 一 底座：图标资源、布局骨架、包名与应用名。后面所有界面改动都挂在这层生成的结构上。
+    # ────────────────────────────────────────────────────────────────
     _step('write_icons', write_icons)
     _step('apply_layout', apply_layout)          # 底座：布局骨架，其余界面改动都挂在它生成的结构上
     _step('apply_top_width', apply_top_width)    # 顶部右栏加宽：修上游 1/4 宽导致的叠字
@@ -8849,12 +17884,15 @@ def main():
     _step('apply_app_name', apply_app_name)
     _step('apply_app_icon', apply_app_icon)
     # apply_top_fix() 已撤：尺寸节流不在保留清单内，全部回上游
+    # ────────────────────────────────────────────────────────────────
+    # 二 播放控制层：顶/底栏底板与渐变、按钮白名单、倍速、弹幕、片头尾对齐、比例刷新
+    # ────────────────────────────────────────────────────────────────
     _step('apply_top_transparent', apply_top_transparent)
     _step('apply_static_ui', apply_static_ui)
     _step('apply_slot_align', apply_slot_align)
     _step('apply_btn_whitelist', apply_btn_whitelist)
     _step('apply_speed_fix', apply_speed_fix)
-    _step('apply_danmu_alpha', apply_danmu_alpha)
+    # _step('apply_danmu_alpha', apply_danmu_alpha)  # U173 已撤销：弹幕透明度下限回上游 10%
     _step('apply_danmu_doubletap', apply_danmu_doubletap)
     _step('apply_scrim_bg', apply_scrim_bg)
     _step('apply_top_bar_visibility', apply_top_bar_visibility)
@@ -8863,14 +17901,20 @@ def main():
     _step('apply_ad_switch_final', apply_ad_switch_final)
     _step('apply_render_fix', apply_render_fix)
     _step('apply_aspect_refresh', apply_aspect_refresh)
+    # ────────────────────────────────────────────────────────────────
+    # 三 下载 / 外部播放 / 搜索
+    # ────────────────────────────────────────────────────────────────
     _step('apply_download', apply_download)
     _step('apply_download_dir', apply_download_dir)
     _step('apply_download_engine', apply_download_engine)  # 13b：ADM 式分段下载内核
-    _step('apply_ext_player', apply_ext_player)  # 13c：mpv + 其他应用
+    # _step('apply_ext_player', apply_ext_player)  # U173 已撤销：外接 mpv / 「其他应用」实际打不开，外播回上游 7 项
     _step('apply_search_boost', apply_search_boost)
     _step('apply_spacing', apply_spacing)
     _step('apply_download_anywhere', apply_download_anywhere)
     _step('apply_detail_btn_row', apply_detail_btn_row)   # 详情页按钮行等分，修下载粉底被裁
+    # ────────────────────────────────────────────────────────────────
+    # 四 构建 / 网络 / 容错 / 在线更新
+    # ────────────────────────────────────────────────────────────────
     _step('apply_version_code', apply_version_code)       # versionCode 日期化
     _step('apply_network_ua', apply_network_ua)          # 连接重试 + BOM 剥离；UA 身份由 25a/25b 独立开关控制
     _step('apply_timeout_tune', apply_timeout_tune)      # 超时均衡：解析/起播/HTTP 分层超时
@@ -8878,36 +17922,223 @@ def main():
     _step('apply_about_version', apply_about_version)     # 关于页显示版本 + 崩溃记录
     _step('apply_update', apply_update)   # 关于页「检查更新」在线升级
     _step('apply_split_keepalive', apply_split_keepalive)  # 分屏不重建 + 失焦继续播
+    # ────────────────────────────────────────────────────────────────
+    # 五 竖屏布局 / 更多弹窗 / 分类与搜索兜底 / 解析加固
+    # ────────────────────────────────────────────────────────────────
     _step('apply_portrait_bar', apply_portrait_bar)        # 竖屏 9 格 + 片头尾汉字修复
     _step('apply_more_dialog', apply_more_dialog)            # 竖屏更多弹窗（重播/默认/硬解/重置/音轨/视轨）
     _step('apply_full_preview_fix', apply_full_preview_fix)
     _step('apply_sort_fallback', apply_sort_fallback)
     _step('apply_search_source_fix', apply_search_source_fix)
     _step('apply_parse_hardening', apply_parse_hardening)
+    # ────────────────────────────────────────────────────────────────
+    # 六 播放引擎：起播提速、深缓冲、超时分层、Media3 升级、混淆清理、MPV 内核接入
+    # ────────────────────────────────────────────────────────────────
     _step('apply_fast_start_play', apply_fast_start_play)  # U102：起播提速
     _step('apply_buffer_deep', apply_buffer_deep)          # U111：Exo 深缓冲（抗速度波动）
     _step('apply_tune_play', apply_tune_play)  # 30：IJK 线程 + 地址来源提示
     _step('apply_ad_default_off', apply_ad_default_off)
-    _step('apply_runtime_hardening', apply_runtime_hardening)  # U120：失败原因提示 + 控制栏延迟任务清理
+    _step('apply_runtime_hardening', apply_runtime_hardening)  # U120：控制栏延迟任务清理（订阅加载已交回上游）
     _step('apply_media3_upgrade', apply_media3_upgrade)  # U122：内核 Exo 2.19.1 → Media3 1.8.0
     _step('apply_parse_cache', apply_parse_cache)  # U125：解析结果 5 分钟缓存
     _step('apply_proguard_cleanup', apply_proguard_cleanup)  # U126：清 exoplayer2 死规则
     _step('apply_mpv_kernel', apply_mpv_kernel)  # U127：MPV 内核（第三内核，可选）
-    _step('ui_unify', apply_ui_unify)
-    _step('live_mpv', apply_live_mpv)
-    _step('bar_stable', apply_bar_stable)
-    _step('ijk_guard', apply_ijk_guard)
-    _step('portrait_fix', apply_portrait_fix)
-    _step('detail_button', apply_detail_button)
-    _step('mpv_smooth', apply_mpv_smooth)
-    _step('switch_keep_pos', apply_switch_keep_pos)
-    _step('mpv_stable', apply_mpv_stable)
-    _step('merge_kernel', apply_merge_kernel)
-    _step('auto_kernel', apply_auto_kernel)
-    _step('mpv_subtitle_bridge', apply_mpv_subtitle_bridge)
-    _step('mpv_track_bridge', apply_mpv_track_bridge)
-    _step('mpv_scale_owner', apply_mpv_scale_owner)
-    _step('play_view_center', apply_video_center)
+    # ────────────────────────────────────────────────────────────────
+    # 七 内核与控件统一（U128~U163）· 34 步
+    #
+    # 【顺序为什么不能改 —— 实测记录，不是推测】
+    #   2026-12-05 试过按主题重排（控件层 → 内核菜单 → MPV → 渲染层），
+    #   跑到第 2 步 apply_portrait_fix 就「竖屏守卫锚点丢失：解码按钮」中止。
+    #   原因：它要改的那段代码，是 bar_stable / live_mpv 先写进去的。
+    #   → 这 34 步是链式的（后一步的锚点常是前一步的产物），只能按现有序列执行。
+    #
+    # 【分组索引 · 按主题认领步骤（成员跨段，实际执行顺序见下方序列）】
+    #   7.1 控制层与按钮  ui_unify ijk_guard bar_stable portrait_fix detail_button
+    #                    switch_keep_pos intro_slot_sync cast_sdk_guard
+    #                    kernel_text_unify player_btn_text live_video_view
+    #   7.2 内核选择与菜单 live_mpv merge_kernel auto_kernel auto_kernel_fix
+    #                    manual_kernel auto_restore live_decoder_menu kernel_label
+    #   7.3 MPV 实现      mpv_smooth mpv_stable mpv_surface_fix mpv_surface_fullscreen
+    #                    mpv_render_lite mpv_loading mpv_subtitle_bridge mpv_track_bridge
+    #   7.4 渲染层        render_auto_label render_dead_cleanup render_scope
+    #                    render_unify mpv_scale_owner
+    #   7.5 收尾          play_view_center chaquopy_python
+    #
+    # 【排查用法】日志「▶ 步骤名」↔ 下面同名列；行尾统一「改哪个文件 · 干什么」。
+    #   [过渡] = 中间态补丁，产物被后面步骤整体覆盖，但删了会丢锚点，故保留执行。
+    # ────────────────────────────────────────────────────────────────
+    _step('ui_unify', apply_ui_unify)                     # VodController/PlayFragment/PlayerHelper/MpvKernelPlayer · 控制层厚度与按钮布局统一
+    _step('live_mpv', apply_live_mpv)                     # ApiConfig/LivePlayerManager/PlayerHelper · 直播侧支持 MPV
+    _step('bar_stable', apply_bar_stable)                 # VodController · 底栏布局稳定
+    _step('ijk_guard', apply_ijk_guard)                   # PlayerHelper/PlayFragment · IJK 下线后清残留判断、库加载失败回落 EXO
+    _step('portrait_fix', apply_portrait_fix)             # VodController/VideoView · 竖屏控制层位置修正（依赖上两步产物）
+    _step('rotate_btn_unify', apply_rotate_btn_unify)     # VodController · 旋屏按钮不再因内核上报晚而消失
+    _step('detail_button', apply_detail_button)           # VodController + tk_ic_detail.xml · 「详情」按钮图标与位置
+    _step('mpv_smooth', apply_mpv_smooth)                 # MpvKernelPlayer · 播放平滑
+    _step('switch_keep_pos', apply_switch_keep_pos)       # PlayFragment · 切内核保留播放进度
+    _step('mpv_stable', apply_mpv_stable)                 # MpvKernelPlayer · 状态稳定
+    _step('merge_kernel', apply_merge_kernel)             # PlayerHelper/PlayFragment/LivePlayerManager/VodController · 内核列表合并
+    _step('auto_kernel', apply_auto_kernel)               # 同上四文件 · 自动内核按可用性挑
+    _step('auto_kernel_fix', apply_auto_kernel_fix)       # PlayFragment · 自动内核修正
+    _step('manual_kernel', apply_manual_kernel)           # PlayerHelper/PlayFragment/LivePlayerManager · 手动指定内核
+    _step('auto_restore', apply_auto_restore)             # 三文件 · 自动内核回填（阶段隔离）+ 弹幕提示
+    _step('live_decoder_menu', apply_live_decoder_menu)   # ApiConfig/LivePlayerManager · 直播「播放解码」= 自动 / EXO / MPV
+    _step('mpv_surface_fix', apply_mpv_surface_fix)       # MpvKernelPlayer/SurfaceRenderView · [过渡] U149 SurfaceView 方案，已被 render_unify 覆盖
+    _step('player_btn_text', apply_player_btn_text)       # VodController · 去掉硬解/软解字样
+    _step('decoder_menu_dedup', apply_decoder_menu_dedup) # ApiConfig · 去掉重复的第 4 项 "mpv"（点了没反应的元凶）；VodController · 修过时注释
+    _step('mpv_surface_fullscreen', apply_mpv_surface_fullscreen)   # SurfaceRenderView · [过渡] U154 SurfaceView 铺满，同上
+    _step('intro_slot_sync', apply_intro_slot_sync)       # VodController · 片头/片尾汉字与 00:00 同生同死
+    _step('chaquopy_python', apply_chaquopy_python)       # build.gradle/build-apk.yml · 启用 Python 运行时，.py 源同包可跑
+    _step('mpv_render_lite', apply_mpv_render_lite)       # SurfaceRenderView · 比例居中（蒙版/音量块已撤）
+    _step('render_auto_label', apply_render_auto_label)   # ModelSettingFragment · 渲染方式改「自动」，不再手选
+    _step('render_dead_cleanup', apply_render_dead_cleanup)   # PlayerHelper · 清渲染死代码
+    _step('render_scope', apply_render_scope)             # PlayerHelper · EXO/自动首发回 TextureView
+    _step('render_unify', apply_render_unify)             # PlayerHelper/AbstractPlayer/MpvKernelPlayer/TextureRenderView · MPV 也走 TextureView
+    _step('kernel_label', apply_kernel_label)             # PlayerHelper · 菜单项文案写 MPV（不带「内核」二字）
+    _step('kernel_drop_other', apply_kernel_drop_other)   # PlayerHelper · 内核菜单去掉「其他」
+    _step('live_video_view', apply_live_video_view)       # activity_live_play.xml · 直播页换 MyVideoView，与点播同款
+    _step('cast_sdk_guard', apply_cast_sdk_guard)         # VodController · 投屏键 SDK<30 隐藏（恢复上游判据）
+    _step('kernel_text_unify', apply_kernel_text_unify)   # VodController · 内核按钮只写 EXO / MPV / 自动
+    _step('mpv_loading', apply_mpv_loading)               # MpvKernelPlayer · 起播转圈、出首帧收圈
+    _step('mpv_perf', apply_mpv_perf)                     # MpvKernelPlayer · 流畅优先：gpu 后端 + 双线性缩放 + 允许丢帧
+    _step('mpv_subtitle_bridge', apply_mpv_subtitle_bridge)   # SimpleSubtitleView/PlayFragment · MPV 字幕桥
+    _step('mpv_track_bridge', apply_mpv_track_bridge)     # PlayFragment · MPV 音轨/视轨桥
+    _step('mpv_scale_owner', apply_mpv_scale_owner)       # VideoView · 比例交给 View 层，mpv 不再二次缩放
+    _step('play_view_center', apply_video_center)         # VideoView · 画面在容器内居中
+    _step('switch_no_jitter', apply_switch_no_jitter)     # VideoView · 切内核预置尺寸，消除左右抖一下
+    _step('render_surface', apply_render_surface)         # PlayerHelper · 渲染层改 SurfaceView（清晰度+性能）
+    _step('edge_gesture', apply_edge_gesture)             # PlayerUtils · 边缘让位区 40→56dp，侧滑更灵
+    _step('sysbar_grace', apply_sysbar_grace)             # BaseActivity · 系统栏回收 300ms→2.5s（治“像死机”）
+    _step('buffer_policy', apply_buffer_policy)           # MPV/EXO · 缓冲策略（治“一直下载还卡”）
+    _step('netspeed_uid', apply_netspeed_uid)             # PlayerUtils · 网速改本应用口径（先校准尺子）
+    _step('mpv_pause_redraw', apply_mpv_pause_scale_redraw) # MpvKernelPlayer · 暂停切比例时强制重绘一帧
+    _step('ad_polish', apply_ad_polish)                   # AdBlocker/ApiConfig/BuiltinAdRules/PlayFragment · 去广告开启后的四项优化
+    _step('play_stability', apply_play_stability)         # PlayerHelper/PlayFragment · 渲染回 TextureView + 自动内核固定 EXO
+    _step('upstream_data', apply_upstream_data_restore)   # OkHttp/ApiConfig/OkGoHelper/App · 数据链路回上游（超时/doh/rules/DoH列表/启动请求）
+    _step('upstream_defaults', apply_upstream_defaults)   # DanmuHelper/App/PlayFragment · 弹幕默认开 + 不再清用户设置 + 起播超时回上游
+    _step('home_sort_stuck', apply_home_sort_stuck)       # HomeActivity · 真实分类数据不再被 skipNextUpdate 吞掉
+    # _step('sort_diagnose', apply_sort_diagnose)           # tk：U190 诊断串撤掉
+    _step('sort_cache_poison', apply_sort_cache_poison)   # SourceViewModel/PlayerHelper · 空分类结果不再缓存 + 底栏 IJK 归 EXO
+    # _step('sort_rawlen_diag', apply_sort_rawlen_diag)   # tk：U190 诊断撤掉
+    # _step('auto_hop_source', apply_auto_hop_source)   # tk：U188 撤掉自动跳源（用户明确不要）
+    # ────────────────────────────────────────────────────────────────
+    # 七 内容层：片内广告剔除、起播分辨率采集（底座内，正常保持开）
+    # ────────────────────────────────────────────────────────────────
+    _step('m3u8_adcut', apply_m3u8_adcut)   # 片内广告剔除恒生效（M3u8.purify 自带 50% 安全阀）
+    _step('res_probe', apply_res_probe)     # 起播采集真实分辨率（只记录，不改画面）
+    # ────────────────────────────────────────────────────────────────
+    # 〇 功能分层开关（U202 重构）
+    #
+    # 这次重构只做一件事：把「长期验证过、正常情况不出问题」的部分，和
+    # 「为了某个特定源做的试探性补丁」彻底隔开。以后出问题只关一层，不必整体回退。
+    #
+    #   LAYER_BASE        底座 + UI + 播放 + 内核 + 去广告。多年验证，保持开。
+    #   LAYER_NET         网络兼容层：只保留 t 作者独有的 OkhttpInterceptor
+    #                     （解 Content-Encoding: deflate）。这是唯一一个有静态证据
+    #                     的移植 —— q 的通用爬虫链路完全不解 deflate，t 的解。
+    #   LAYER_EXPERIMENT  首页分类那一串试探补丁。它们互相叠加，任何一条都足以让
+    #                     启动或设置页崩，且都没有被验证过有效。默认全部关闭；
+    #                     需要单独验证某一条时，才临时改 True 并只开那一条。
+    # ────────────────────────────────────────────────────────────────
+    LAYER_BASE = True
+    LAYER_NET = True
+    LAYER_JAR = True
+    LAYER_IMG = True
+    LAYER_EXPERIMENT = False
+
+    if LAYER_NET:
+        _step('t_net_compat', apply_t_net_compat)   # 移植 t 独有 deflate 解压拦截器
+
+    if LAYER_JAR:
+        _step('jar_load_hardening', apply_jar_load_hardening)   # jar 源加载链路补全（对齐 t 版无条件下载）
+
+    if LAYER_IMG:
+        _step('image_load_fix', apply_image_load_fix)   # 封面图加载链路补全（默认 UA / proxy / 豆瓣 Referer / 失败重试）
+
+    # U205：播放稳定性三件。都只动「配错就走不通」的地方，不改画面、不改解码、不落盘。
+    LAYER_PLAY_STABLE = True
+    if LAYER_PLAY_STABLE:
+        _step('engine_fallback', apply_engine_fallback)   # 内核兜底：EXO↔MPV 双向，只改内存
+        _step('parse_watchdog', apply_parse_watchdog)     # json 解析看门狗：12/12/15 秒
+        _step('bar_freeze', apply_bar_freeze)             # 底栏按钮行去抖
+        _step('mpv_startup_speed', apply_mpv_startup_speed)   # MPV 起播提速 + HLS 最高档
+        _step('mpv_stutter_buffer', apply_mpv_stutter_buffer)  # MPV 压缓冲 3 次自动抬水位
+        _step('exo_top_bitrate', apply_exo_top_bitrate)       # EXO 挑最高码率轨道（对齐 MPV 清晰度）
+        _step('portrait_bar_gap', apply_portrait_bar_gap)     # 竖屏底栏留白 + 横滑错位
+        _step('mpv_reuse_state', apply_mpv_reuse_state)       # MPV 复用实例复位播放态
+        _step('exo_error_drop_br', apply_exo_error_bitrate_drop)  # EXO 报错退回自适应码率
+        _step('ad_break_guard', apply_ad_break_guard)          # U209 CUE-OUT 未闭合不再吞正片
+        _step('hls_url_widen', apply_hls_url_widen)            # U209 放宽 HLS 地址识别
+        _step('dns_cache', apply_dns_cache)                    # U210 DNS 解析结果缓存 90s
+        _step('doh_bootstrap', apply_doh_bootstrap_and_fallback)  # U210 DoH bootstrap + 列表回落
+        _step('rotate_aspect_fix', apply_rotate_aspect_fix)    # U211 旋转后竖屏比例抽长
+        _step('rotate_ui_recover', apply_rotate_ui_recover)     # U212 竖→横后底栏不出来
+        _step('rotate_aspect_reapply', apply_rotate_aspect_reapply)  # U212 第二次旋转比例补刷
+        _step('single_kernel_entry', apply_single_kernel_entry)  # U213 内核入口收敛
+        _step('dual_stack', apply_dns_dual_stack_interleave)     # U214 IPv4/IPv6 交替排序
+        _step('connect_timeout', apply_connect_timeout_tighten)  # U214 连接超时 15s
+        _step('ipv4_first', apply_ipv4_first_order)             # U215 IPv4 全前置
+        _step('connect_timeout_10s', apply_connect_timeout_10s)  # U215 连接超时 10s
+        # U216：接口源（type 0/1）首页空白整条链 —— 以前实验层里关着，现在正式挂载
+        _step('doh_guard', apply_doh_off_guard)                 # DoH 关闭态不建坏客户端
+        _step('source_normalize', apply_source_normalize)       # 源列表容错 + 首页返回剥 BOM/截 JSON
+        _step('ua_retry', apply_ua_retry)                       # 空返回用浏览器 UA 再试一次
+        _step('dns_single_policy', apply_dns_single_policy)      # 全 APP 一套 DNS：v4 前置 + 90s 缓存
+        _step('timeout_effective', apply_timeout_effective)      # 连接超时 10s 真正落地
+        _step('home_sort_degrade', apply_home_sort_degrade)      # 首页失败 → http 协议降档重试
+        # U217：播放页底栏不再被强推出来 + 搜索端的协议降档
+        _step('bar_visible_discipline', apply_bar_visible_discipline)   # 底栏只做状态校正，点屏幕才出
+        _step('search_degrade', apply_search_degrade)                   # 搜索失败 → http 降档重试
+        _step('search_paging', apply_search_paging)                     # 单站搜索翻页 + 相关度重排
+        _step('mpv_seek_reliable', apply_mpv_seek_reliable)             # MPV 进度条拖动可靠性
+        _step('kernel_crash_guard', apply_kernel_switch_crash_guard)  # 切内核闪退：MPV 生命周期闸门 + 旧内核回收
+        _step('kernel_switch_serial', apply_kernel_switch_serial)       # 一次播放只自动切一次内核
+        _step('sort_content_check', apply_sort_content_check)            # 首页 200+HTML/空分类 也算失败，换协议重试
+        _step('observer_leak_fix', apply_observer_leak_fix)              # MPV 观察者不再累积 / 空分类校验限定 type1
+        _step('skeleton_neutral_protocol', apply_skeleton_neutral_protocol)  # 协议协商回退成全通用无记忆
+
+    if LAYER_EXPERIMENT:
+        _step('drop_search_skip', apply_drop_search_skip)             # 取消「搜」源跳过首页
+        _step('hide_source', apply_hide_source)                       # hide=1 不当首页源
+        _step('jar_reload', apply_jar_reload)                         # jar 源空返回清缓存重载
+        _step('protected_jar_bypass', apply_protected_jar_bypass)     # 加固判定失败回退普通 init
+        _step('tk_diag', apply_tk_diag)                               # 链路取证 /sdcard/NZ_diag.txt
+        _step('spider_api_ajax', apply_spider_api_ajax)               # SpiderApi 补 ajax
+        _step('sort_thread_pool', apply_sort_thread_pool)             # 分类走专用线程池
+        _step('settings_pristine', apply_settings_pristine)           # 设置页还原官方原版
+        # apply_ui_hard_guard 已废弃（U202）：给 Activity 包 try-catch 会让页面停在
+        # 半初始化状态，反而把「点设置崩」放大成「启动即崩」。函数留在文件里备查，
+        # 这里永不挂载。
+    # U225：设置页空列表越界闪退（放在 settings_pristine 之后，防止被 B64 整体覆盖）
+    _step('settings_crash_fix', apply_settings_crash_fix)
+
+    # U226：蜘蛛源结果护栏（只兜异常/空壳，不认任何模板与站点）
+    _step('spider_result_guard', apply_spider_result_guard)
+
+    # U227：竖屏底栏重排（片头片尾进更多、重播露出来）
+    _step('portrait_more_slots', apply_portrait_more_slots)
+
+    # U228：MPV surface 交接（切内核闪退的 native 根因）
+    _step('surface_handoff_guard', apply_surface_handoff_guard)
+
+    # U229：直播缓冲口径（两个内核分开）
+    _step('live_smooth', apply_live_smooth)
+
+    # U230：直播流程加固（换台/退出清任务 + EXO 直播时间优先）
+    _step('live_framework_guard', apply_live_framework_guard)
+
+    # U231：起播前按容器后缀预判内核
+    _step('kernel_prejudge', apply_kernel_prejudge)
+
+    # U232：协议硬边界补齐
+    _step('kernel_prejudge_protocol', apply_kernel_prejudge_protocol)
+
+    # U233：MPV HDR / 音频直通（按能力）
+    _step('mpv_passthrough', apply_mpv_passthrough)
+
+    # ────────────────────────────────────────────────────────────────
+    # 八 自检：交叉引用 + 孤儿引用 + 反向核对
+    # ────────────────────────────────────────────────────────────────
     _step('self_check', self_check)
     _step('audit_cross_ref', audit_cross_ref)
     print('-' * 46)
