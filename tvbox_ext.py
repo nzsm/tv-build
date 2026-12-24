@@ -59,6 +59,8 @@
 #       必崩。改成复用不贴旧 surface、setSurface(null) 主动 detach、release 清引用
 # U229  直播卡顿：MPV 直播原来 cache=no+预读1s（无缓冲垫，抖一下就停）→ 开缓存但不等缓存；
 #       EXO 直播套用点播口径（卡顿后等 3 秒才恢复）→ 直播专用 3s/15s/1s/1s
+# U235  配置解析容忍尾逗号（Gson lenient 不放行对象尾逗号，实测 MalformedJson）+ 解析失败留日志
+# U234  音频直通补 DTS-HD / TrueHD（蓝光原盘高清音轨，仍按设备能力判断）
 # U233  MPV 按设备能力开 HDR 直通（target-colorspace-hint）与音频直通（audio-spdif），不支持则一项不设
 # U232  预判补协议硬边界：rtsp/rtmp/rtp 直上 MPV（包内无 RTSP 扩展、media3 无 RTMP/RTP）；后缀补 .asf
 # U231  起播前按容器后缀预判内核：rmvb/rm/wmv/avi/vob/iso/divx/ogm 直上 MPV，避开必然失败一次再切
@@ -203,7 +205,7 @@ import xml.etree.ElementTree as ET
 SRC = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else '.')
 DEF_URL = sys.argv[2] if len(sys.argv) > 2 else ''
 APP_NAME = sys.argv[3] if len(sys.argv) > 3 else ''
-VER = 'VER-20260912-U233'   # 每改一次脚本必须同步这里（云端日志/排障只认它）
+VER = 'VER-20260912-U235'   # 每改一次脚本必须同步这里（云端日志/排障只认它）
 
 
 # ============ 固定改动清单（U117 起：不再有开关，全部写死）============
@@ -14105,6 +14107,138 @@ def apply_mpv_passthrough():
     log('  + MPV 按能力开 HDR 直通（有 HDR 屏幕才设）+ 音频直通（只列设备真能直通的编码）')
 
 
+def apply_spdif_hd():
+    """U234：音频直通补齐 DTS-HD 与 TrueHD。
+
+    U233 只问了 AC3 / EAC3 / DTS 三种，漏了蓝光原盘最常见的高清音轨：
+    DTS-HD MA 与 Dolby TrueHD。这两条正好卡在「ISO 原盘走 MPV 就没声音」的痛点上 ——
+    不是 MPV 不会直通，是我们根本没把这两个编码报给 mpv。
+    仍然逐个问设备：AudioTrack 说能直通才加，不能就不加（mpv 自己软解，照样有声）。
+    """
+    p = jp('app/src/main/java/com/github/tvbox/osc/player/MpvKernelPlayer.java')
+    t = read_text(p)
+    if 'tkU234' in t:
+        log('  = DTS-HD/TrueHD 已在（幂等跳过）')
+        return
+
+    a1 = '                sb.append(tkSpdifItem("dts", AudioFormat.ENCODING_DTS));\n'
+    if t.count(a1) != 1:
+        fail('dts spdif 锚点未命中 %d' % t.count(a1), p)
+    b1 = (a1
+          + '                // tkU234：蓝光原盘常见的高清音轨，同样先问设备能不能直通\n'
+          + '                sb.append(tkSpdifItem("dts-hd", AudioFormat.ENCODING_DTS_HD));\n'
+          + '                sb.append(tkSpdifItem("truehd", AudioFormat.ENCODING_DOLBY_TRUEHD));\n')
+    t = t.replace(a1, b1, 1)
+    write_text(p, t)
+    log('  + 音频直通补 DTS-HD / TrueHD（仍按设备能力判断，不能直通就不加）')
+
+
+def apply_json_trailing_comma():
+    """U235：配置解析容忍「尾逗号」，解析失败时留一条可查的日志。
+
+    实测（gson 2.10.1 + JDK17 直接跑过）：
+      {"a":1,}        -> MalformedJsonException（对象尾逗号，Gson 不放行）
+      {"a":[1,2,]}    -> 能过，但被解析成 [1,2,null]（静默多出一个 null）
+      {'a':1}         -> 能过（lenient 放行单引号）
+      {a:1}           -> 能过（lenient 放行无引号 key）
+      {"a":1 /*x*/}   -> 能过（lenient 放行注释）
+      {“a”:1}        -> 能过，但 key 变成 “a”，字段静默取不到
+    结论：lenient 不等于万能，尾逗号会让整份配置解析失败。
+    这里只清洗字符串外的尾逗号，值里的 ",}"（比如片名带逗号）原样保留，不改内容。
+
+    中文引号故意不动：全局把 “” 换成 "" 会把值里的引号也换掉，
+    例如 "title":"他说“好”" 会变成 "title":"他说"好""，直接破坏 JSON —— 比原问题更糟。
+    """
+    p = jp('app/src/main/java/com/github/tvbox/osc/api/ApiConfig.java')
+    t = read_text(p)
+    if 'tkU235' in t:
+        log('  = 尾逗号清洗已在（幂等跳过）')
+        return
+
+    a1 = '''        resetConfigData();
+        JsonObject infoJson = gson.fromJson(jsonStr, JsonObject.class);'''
+    if t.count(a1) != 1:
+        fail('parseJson 入口锚点未命中 %d' % t.count(a1), p)
+    b1 = '''        resetConfigData();
+        JsonObject infoJson = gson.fromJson(tkFixJson(jsonStr), JsonObject.class);'''
+    t = t.replace(a1, b1, 1)
+
+    a2 = '''                } catch (Throwable th) {
+                    th.printStackTrace();
+                    callback.error("配置解析失败");
+                }'''
+    if t.count(a2) != 1:
+        fail('解析失败 catch 锚点未命中 %d' % t.count(a2), p)
+    b2 = '''                } catch (Throwable th) {
+                    th.printStackTrace();
+                    // tkU235：留一条能查的记录 —— 将来真碰上 GBK 源或别的脏格式，
+                    //          看这行就知道是「哪份地址、多长、什么异常」，而不是只知道「失败了」
+                    try {
+                        LOG.i("echo-config-parse-fail: " + apiUrl + " len="
+                                + (json == null ? 0 : json.length())
+                                + " err=" + th.getClass().getSimpleName());
+                    } catch (Throwable ignored) {
+                    }
+                    callback.error("配置解析失败");
+                }'''
+    t = t.replace(a2, b2, 1)
+
+    # 工具方法挂在 parseJson(String, String) 之前
+    a3 = '    private void parseJson(String apiUrl, String jsonStr) {'
+    if t.count(a3) != 1:
+        fail('parseJson 声明锚点未命中 %d' % t.count(a3), p)
+    b3 = '''    /** tkU235：清掉字符串之外的尾逗号。Gson 的 lenient 放行单引号/无引号 key/注释，
+     *  但对象尾逗号会直接 MalformedJsonException。状态机跳过字符串内部，不碰值内容。 */
+    private static String tkFixJson(String s) {
+        if (s == null || s.length() == 0) return s;
+        if (s.indexOf(',') < 0) return s;
+        int n = s.length();
+        StringBuilder sb = new StringBuilder(n);
+        boolean inStr = false;
+        boolean esc = false;
+        for (int i = 0; i < n; i++) {
+            char c = s.charAt(i);
+            if (inStr) {
+                sb.append(c);
+                if (esc) {
+                    esc = false;
+                } else if (c == '\\\\') {
+                    esc = true;
+                } else if (c == '"') {
+                    inStr = false;
+                }
+                continue;
+            }
+            if (c == '"') {
+                inStr = true;
+                sb.append(c);
+                continue;
+            }
+            if (c == ',') {
+                int j = i + 1;
+                while (j < n) {
+                    char d = s.charAt(j);
+                    if (d == ' ' || d == '\\t' || d == '\\r' || d == '\\n') {
+                        j++;
+                        continue;
+                    }
+                    break;
+                }
+                if (j < n && (s.charAt(j) == '}' || s.charAt(j) == ']')) {
+                    continue;   // 尾逗号：跳过它
+                }
+            }
+            sb.append(c);
+        }
+        return sb.toString();
+    }
+
+''' + a3
+    t = t.replace(a3, b3, 1)
+    write_text(p, t)
+    log('  + 配置解析：清字符串外尾逗号（值里的 ,} 不动）+ 解析失败留日志')
+
+
 TK_SETTINGS_REVERTED = True   # U198：设置页还原官方原版
 
 TK_SETTINGS_XML_B64 = (
@@ -18135,6 +18269,12 @@ def main():
 
     # U233：MPV HDR / 音频直通（按能力）
     _step('mpv_passthrough', apply_mpv_passthrough)
+
+    # U234：音频直通补 DTS-HD / TrueHD
+    _step('spdif_hd', apply_spdif_hd)
+
+    # U235：配置解析尾逗号容错
+    _step('json_trailing_comma', apply_json_trailing_comma)
 
     # ────────────────────────────────────────────────────────────────
     # 八 自检：交叉引用 + 孤儿引用 + 反向核对
