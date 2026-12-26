@@ -259,7 +259,12 @@ jobs:
           rm -f tk-step-fail.txt
           cp apk-out/*.apk "apk/${FN}"
           ls -la apk/
-          git add -A apk/ || true
+          # --- 同步 update.json：让 APP 里的「检查更新」能收到这一版 ---
+          VC=$(printf '%s' "${TAG:-manual}" | tr -cd '0-9' | cut -c1-8)
+          [ -z "$VC" ] && VC=$(date -u +%Y%m%d)
+          printf '{\n  "versionCode": %s,\n  "versionName": "%s",\n  "note": "云编译自动出包 %s（%s）",\n  "apkUrl": "%s",\n  "backupApkUrl": "%s"\n}\n' "$VC" "${TAG:-manual}" "${TAG:-manual}" "$(date -u '+%Y-%m-%d %H:%M')" "$RAW" "$PAGES" > update.json
+          cat update.json
+          git add -A apk/ update.json || true
           git add -A ci-error.log tk-step-fail.txt 2>/dev/null || true
           if git diff --cached --quiet; then
             echo "apk 无变化，跳过提交"

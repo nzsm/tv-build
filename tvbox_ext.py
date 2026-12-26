@@ -26,6 +26,16 @@
 #   云端编译日志第一行会打印：脚本版本 · 总行数 · 文件指纹(前8位)
 #   同一版本号而指纹不同 = 文件被改过；指纹也不同 = 换了另一个文件
 # ============================================================================
+# U248  首页源「出现不了 + 特别慢」：可用性判定只认分类，苹果CMS 系 JSON 站首页只回列表 →
+#       被判坏 → 白打一次 http 降档 → 缓存也不认 → 最后置空。改为有内容即算可用（四处统一）
+#       + 降档预算 8 次/分钟，别让死源把 3 线程池占满。
+# U247  播放闪退：OkGo 回调里 response.body() 为空时 content.startsWith 空指针（主线程 → 闪退）。
+#       半死 CDN 返回 200+空 body 就必崩，表现为「某些片一播就退」。补判空，空响应播原地址。
+# U246  MPV 播一秒停一秒：demuxer 预读 2 秒 + 暂停阈值 1 秒 → 1 秒分片的源必然周期性停。
+#       抬到预读 10 秒 / 阈值 4 秒（cache-pause-initial=no 保留，起播不变快慢）；直播同步抬
+# U245  复检修复：探地址把 403/405/416/429 误判成死地址（会跳过切内核直接判播放超时）；
+#       预判 MPV 不查 libmpv 能力；错误码没有时效会串集；换集不重置软解锁；
+#       IO 类错误多绕一趟探地址白等 5 秒；有 DISCONTINUITY 的清单吃不到时长离群
 # U208  内核复检：MPV 复用实例复位倍速/暂停/静音并清零缓冲计数；EXO 报错先退回自适应码率
 # U215  IPv4 全部前置、IPv6 全部后置（手机网络 IPv6 优先会先撞坏 v6，等满超时才回落）；连接超时 15s→10s
 # U216  接口源(type0/1)首页空白：CustomDns 绕过 OkDns，IPv4 前置/缓存对它全没生效 → 统一委托 OkDns；
@@ -59,6 +69,34 @@
 #       必崩。改成复用不贴旧 surface、setSurface(null) 主动 detach、release 清引用
 # U229  直播卡顿：MPV 直播原来 cache=no+预读1s（无缓冲垫，抖一下就停）→ 开缓存但不等缓存；
 #       EXO 直播套用点播口径（卡顿后等 3 秒才恢复）→ 直播专用 3s/15s/1s/1s
+# U244  按 Media3 错误码分流：2xxx IO/网络直接换线路（换内核无用），4xxx 解码失败先同内核
+#       切 ffmpeg 软解重试（PREFER 让 ExperimentalFfmpegVideoRenderer 排第一，库本就在包里），
+#       3xxx/其他保持原切内核逻辑。全程静默无提示
+# U243  内核路由：删掉「已切到 MPV 重试」提示；切内核前先探地址（4xx/5xx 或域名不存在
+#       就直接换线路，别为同一个坏地址白等一次）；源里 pl=1（原 IJK）导到 EXO 不再顶到 MPV；
+#       点播侧补 MPV 不可用回落 EXO；PlayerHelper 默认值 3→2 与 App.java/设置页对齐
+# U242  原来帧率/小数精度两招被 `hasEndList && contains(#EXT-X-DISCONTINUITY)` 锁死，
+#       不打 DISCONTINUITY 直接拼广告的源一层都吃不到。else 分支补 tkScanAdBlockByDuration()：
+#       只看「大多数分片多长」，找连续 3~12 段不到它一半或超过它两倍的块 —— 不认源名不靠标记
+#       （帧率方案实测命中率太低：1~20 秒一位小数的时长只有 58/191 能判出独占帧率）
+# U241  不让「净化」挡住正事：①noAd 的 tx/qq 两字母关键字改边界匹配（原来 contains 会把
+#       「Haitx」「TX线路」这类第三方线路一并跳过净化，广告全留）；②抓母清单/子清单的
+#       ②开播前清掉上一集残留的 RemoteServer.m3u8Content，避免串集。只做减法，不加新过滤；
+#       净化请求超时不改（OkGo3.0.4 无单请求超时接口，改 .client() 会丢 UA/DNS 反而 403）
+# U240  横屏底栏片头/片尾回退：U238 去掉 -3.5dp 负 margin 后横屏反而歪了，用户实测要求
+#       「恢复到之前」→ 原样退回 -3.5dp。该值当初按竖屏标定，但现在竖屏已收进「更多」，
+#       底栏上只有横屏看得见，退回后横屏回到原先与旁边按钮同一线的位置
+# U239  去广告真能删掉片内广告切片：AdRuleUpdater.autoUpdate() 全仓无调用点（死代码），
+#       远程 tvbox.json 的 118 条域名 + 19 条源特征正则（量子/非凡/索尼/星星/qihubf）一次没下来过
+#       → 配置加载后与开关打开时各调一次；m3u8 规则命中修三处：host 通配
+#       （vip.lz* / *.ffzy* 原来当字面量 contains，永不命中）、时长按数值比（容差 0.01s）、
+#       纯 URL 行正则（[a-z0-9]{18,}.ts 原来被 clean 忽略）。净化原有两道兜底不动
+# U238  横屏片头/片尾归位：去掉按 density 2.5 竖屏标定的 -3.5dp 负 margin。
+#       图标 23dp 与时间槽 23dp 本就等高，去掉后与旁边按钮完全同构，垂直居中下自然对齐；
+#       竖屏仍收在「更多」里，可见性逻辑一个字没动
+# U237  线路没有弹幕接口时不再弹提示（每进一集都弹一次，太吵）；弹幕功能本身不动
+# U236  EXO 的空闲连接按 NAT 寿命回收（默认留 5 分钟 > NAT 60~180 秒，复用死连接要白等读超时）；
+#       两者都是「白等」类问题，不改变任何播放行为。另：内核自动切换抛异常时回滚「只切一次」锁
 # U235  配置解析容忍尾逗号（Gson lenient 不放行对象尾逗号，实测 MalformedJson）+ 解析失败留日志
 # U234  音频直通补 DTS-HD / TrueHD（蓝光原盘高清音轨，仍按设备能力判断）
 # U233  MPV 按设备能力开 HDR 直通（target-colorspace-hint）与音频直通（audio-spdif），不支持则一项不设
@@ -205,7 +243,7 @@ import xml.etree.ElementTree as ET
 SRC = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else '.')
 DEF_URL = sys.argv[2] if len(sys.argv) > 2 else ''
 APP_NAME = sys.argv[3] if len(sys.argv) > 3 else ''
-VER = 'VER-20260912-U235'   # 每改一次脚本必须同步这里（云端日志/排障只认它）
+VER = 'VER-20260912-U248'   # 每改一次脚本必须同步这里（云端日志/排障只认它）
 
 
 # ============ 固定改动清单（U117 起：不再有开关，全部写死）============
@@ -1913,10 +1951,11 @@ def apply_layout():
         node.set(A + 'textColor', '@android:color/white')
         node.set(A + 'text', text)
         node.set(A + 'includeFontPadding', 'false')
-        # 与其它按钮的差来自两处：① 这套是「时间格 + 汉字」两个子项堆叠，其它按钮是
-        # 「图标 + 汉字」同一控件内绘制，字体行高取整口径不同；② 负边距在纵向 LinearLayout 里
-        # 只兑现一半（容器 wrap_content 高度同步缩短）。
-        # 实拍标定：-2dp 时汉字仍低 3px（1.2dp，density 2.5），故取 -3.5dp，剩 0～1px 不可见。
+        # tkU240：U238 把这条负 margin 去掉后，横屏底栏反而歪了 —— 用户实测反馈
+        # 「恢复到之前」。这一版原样退回 -3.5dp。
+        # 说明：这个值当初是按 density 2.5 竖屏实拍标定的；现在竖屏的片头/片尾已经收进
+        # 「更多」里，底栏上只有横屏看得见它，所以这个值实际只对横屏起作用，
+        # 退回后横屏就回到之前那个「和旁边按钮一条线」的位置。
         node.set(A + 'layout_marginTop', '-3.5dp')
 
         par.remove(node)
@@ -1935,7 +1974,7 @@ def apply_layout():
         if n2.get(A + 'includeFontPadding') != 'false' or n2.get(A + 'textSize') != TEXT_SIZE:
             fail('汉字字号/字体留白与按钮汉字不一致：' + rid)
         if n2.get(A + 'layout_marginTop') != '-3.5dp':
-            fail('汉字上提量不是 -3.5dp（会与其它按钮汉字错开）：%s = %s' % (rid, n2.get(A + 'layout_marginTop')))
+            fail('片头/片尾汉字的纵向 margin 没回到 -3.5dp：%s = %s' % (rid, n2.get(A + 'layout_marginTop')))
     # 防裁：底栏这一串默认会裁掉超出边界的子视图，格子高度差 1–2dp 就会切掉半个汉字
     for _nid in ('bottom_container', 'play_btn_group'):
         nb = find_id(root, _nid)
@@ -14133,6 +14172,1412 @@ def apply_spdif_hd():
     log('  + 音频直通补 DTS-HD / TrueHD（仍按设备能力判断，不能直通就不加）')
 
 
+def apply_exo_conn_pool():
+    """U236：EXO 那套 OkHttp 的空闲连接，按运营商 NAT 的寿命回收。
+
+    EXO 的数据源是 OkHttpDataSource，client 来自 OkGoHelper.ItvClient；
+    而 OkGoHelper.init() 里从头到尾没有一行 connectionPool 配置 —— 就是 OkHttp 默认：
+    空闲连接留 5 分钟、最多 5 条、全程没有 evictAll()。
+
+    国内移动网络 NAT 的空闲会话超时普遍 60~180 秒。所以「退出播放页过一会儿再进」，
+    很可能复用到一条已经被 NAT 销毁的连接：请求写进去时 TCP 并不报错，
+    要等读超时（DEFAULT_MILLISECONDS 20 秒）才失败 —— 日志里没有任何异常，
+    表现就是「不报错、干等一段才起播」，移动数据下最明显。
+
+    两处：
+      1) ItvClient 空闲连接存活压到 60 秒（正在播的活跃连接不受影响，只是不攒旧的）
+      2) 播放页 onPause 时 evictAll()，不带旧连接进下一轮
+
+    注：不要去动连接超时（10s）。死连接卡住的是读超时，不是连接超时，改它没用。
+    """
+    p = jp('app/src/main/java/com/github/tvbox/osc/util/OkGoHelper.java')
+    t = read_text(p)
+    if 'tkU236cp' in t:
+        log('  = 连接池回收已在（幂等跳过）')
+        return
+
+    a1 = '''        ItvClient=builder.build();'''
+    if t.count(a1) != 1:
+        fail('ItvClient 构建锚点未命中 %d' % t.count(a1), p)
+    b1 = '''        // tkU236cp：空闲连接 60 秒就回收。
+        // OkHttp 默认留 5 分钟，比运营商 NAT 的空闲会话超时（60~180 秒）长得多，
+        // 复用到已死的连接时请求不报错，要白等一个读超时（20 秒）才失败 ——
+        // 表现就是「不报错、无日志，干等一段才起播」。正在播的连接不受影响。
+        builder.connectionPool(new okhttp3.ConnectionPool(5, 60, java.util.concurrent.TimeUnit.SECONDS));
+        ItvClient=builder.build();'''
+    t = t.replace(a1, b1, 1)
+    write_text(p, t)
+    log('  + EXO 空闲连接 5 分钟 -> 60 秒回收')
+
+    p2 = jp('app/src/main/java/com/github/tvbox/osc/ui/fragment/PlayFragment.java')
+    t2 = read_text(p2)
+    a2 = '''    @Override
+    public void onPause() {
+        super.onPause();'''
+    if t2.count(a2) != 1:
+        fail('onPause 锚点未命中 %d' % t2.count(a2), p2)
+    b2 = '''    @Override
+    public void onPause() {
+        super.onPause();
+        // tkU236cp：离开 / 切后台时清掉 EXO 那套 OkHttp 的空闲连接。
+        // 移动网络 NAT 一般 60~180 秒销毁会话，OkHttp 默认却留 5 分钟，
+        // 下次起播复用到的就是死连接：写不报错，硬等一个读超时才失败。
+        // 只清空闲连接，正在播的那条不会被掐。
+        try {
+            okhttp3.OkHttpClient tkExoC = com.github.tvbox.osc.util.OkGoHelper.getItvClient();
+            if (tkExoC != null) tkExoC.connectionPool().evictAll();
+        } catch (Throwable ignored) {
+        }'''
+    t2 = t2.replace(a2, b2, 1)
+    write_text(p2, t2)
+    log('  + 播放页 onPause 清空空闲连接')
+
+
+def apply_engine_switch_rollback():
+    """U236：内核自动切换抛异常时，把「只切一次」的锁放回去。
+
+    tkAutoEngineSwitch 的顺序是：先 tkEngineSwitched = true，再 release() + goPlayUrl()。
+    这两步只要抛异常就会落进 catch 直接 return false —— 锁已经置上、却没切过去，
+    这一集从此不再兜底，只能停在「播放超时」。catch 里回滚，等于把这次尝试作废。
+    """
+    p = jp('app/src/main/java/com/github/tvbox/osc/ui/fragment/PlayFragment.java')
+    t = read_text(p)
+    if 'tkU236rb' in t:
+        log('  = 切换回滚已在（幂等跳过）')
+        return
+
+    a1 = '''            goPlayUrl(webPlayUrl, webHeaderMap);    // tkU205：复用已解析地址，不再重跑解析
+            return true;
+        } catch (Throwable th) {
+            th.printStackTrace();
+            return false;
+        }'''
+    if t.count(a1) != 1:
+        fail('内核切换 catch 锚点未命中 %d' % t.count(a1), p)
+    b1 = '''            goPlayUrl(webPlayUrl, webHeaderMap);    // tkU205：复用已解析地址，不再重跑解析
+            return true;
+        } catch (Throwable th) {
+            th.printStackTrace();
+            // tkU236rb：切换过程本身炸了（release 卡住 / 地址复用失败），
+            // 这次尝试等于没发生 —— 把锁放回去，否则这一集永远不再兜底，
+            // 只能停在「播放超时」，看起来像「切了 MPV 但还是老样子」。
+            tkEngineSwitched = false;
+            tkEngineSwitchedAt = 0L;
+            return false;
+        }'''
+    t = t.replace(a1, b1, 1)
+    write_text(p, t)
+    log('  + 内核切换异常时回滚「只切一次」锁')
+
+
+def apply_danmu_tip_off():
+    """U237：线路没有弹幕接口时，不再弹「这条线路没有弹幕接口」。
+
+    原来那句提示只在「第一次」弹（靠 tkDanmuTip 挡），但每进一集 / 每次重播标记都会被重置，
+    实际体感就是「老弹」。用户明确要求不再提示。
+    只去掉这句提示：弹幕照样走 danmuLoadController（有接口就有弹幕），
+    只是不再解释「为什么没有」。
+    """
+    p = jp('app/src/main/java/com/github/tvbox/osc/ui/fragment/PlayFragment.java')
+    t = read_text(p)
+    if 'tkU237' in t:
+        log('  = 弹幕提示已关（幂等跳过）')
+        return
+
+    a1 = '''        if (com.github.tvbox.osc.util.DanmuHelper.isOpen() && TextUtils.isEmpty(danmu) && !tkDanmuTip) {
+            tkDanmuTip = true;
+            if (mContext != null) Toast.makeText(mContext, "这条线路没有弹幕接口（弹幕源在订阅里配）", Toast.LENGTH_SHORT).show();
+        }
+'''
+    if t.count(a1) != 1:
+        fail('弹幕提示锚点未命中 %d' % t.count(a1), p)
+    b1 = '''        // tkU237：线路没弹幕接口不再弹提示 —— 每进一集都会弹一次，太吵。
+        // 弹幕照常走 danmuLoadController，只是不再解释「为什么没有」。
+'''
+    t = t.replace(a1, b1, 1)
+
+    a2 = '''    private boolean tkDanmuTip = false;   // tk：无弹幕接口只提示一次'''
+    if t.count(a2) != 1:
+        fail('tkDanmuTip 声明锚点未命中 %d' % t.count(a2), p)
+    b2 = '''    // tkU237：tkDanmuTip 已停用（无弹幕接口不再弹提示，见 checkDanmu）'''
+    t = t.replace(a2, b2, 1)
+
+    write_text(p, t)
+    log('  + 关掉「这条线路没有弹幕接口」提示（弹幕功能本身不动）')
+
+
+def apply_ad_net_guard():
+    """U241：两处「净化反而挡了正事」的补丁，全部只做减法、不加新过滤。
+
+    1) DefaultConfig.noAd() 里 "tx"/"qq" 只有两个字母，用 contains 会把
+       「Haitx」「TX线路」「nettx」这类第三方线路名一并命中 → 整条线路跳过净化，
+       广告全留下。短词改成「前后必须是分隔符」才算。
+    2) 上一集的净化结果还挂在 RemoteServer.m3u8Content 上，
+       这一集还没算好时可能被拿错。开播前先清掉。
+
+    注：OkGo 3.0.4 的 Request 上没有 connTimeOut/readTimeOut（实测 javap 无此方法），
+    唯一能改单请求超时的 .client() 会绕过 OkGoHelper 的 UA/DNS/代理配置，
+    多码率源反而可能 403，所以净化请求维持全局 10s/20s，不动。
+    """
+    # ---- 1. noAd 短词边界 ----
+    p1 = jp('app/src/main/java/com/github/tvbox/osc/util/DefaultConfig.java')
+    t1 = read_text(p1)
+    if 'tkU241' in t1:
+        log('  = noAd 短词已修（幂等跳过）')
+    else:
+        a1 = '''    public static boolean noAd(String flag) {
+        if (flag == null || flag.isEmpty()) return false;
+        for (String keyword : NO_AD_KEYWORDS) {
+            if (flag.equals(keyword) || flag.contains(keyword)) {
+                return true;
+            }
+        }
+        return false;
+    }'''
+        if t1.count(a1) != 1:
+            fail('U241 noAd 锚点未命中 %d' % t1.count(a1), p1)
+        b1 = '''    public static boolean noAd(String flag) {
+        if (flag == null || flag.isEmpty()) return false;
+        String tkF = flag.toLowerCase();
+        for (String keyword : NO_AD_KEYWORDS) {
+            // tkU241：两个字母的关键字不能用 contains —— 「Haitx」「TX线路」「nettx」
+            // 这类第三方线路名会被一并命中，整条线路就跳过净化、广告全留下。
+            // 短词改成「前后是分隔符或首尾」才算；宁可少判一次，也别漏净化。
+            if (keyword.length() <= 2) {
+                try {
+                    if (java.util.regex.Pattern
+                            .compile("(^|[^a-z0-9])" + keyword + "([^a-z0-9]|$)")
+                            .matcher(tkF).find()) {
+                        return true;
+                    }
+                } catch (Throwable ignored) {
+                }
+                continue;
+            }
+            if (tkF.contains(keyword)) {
+                return true;
+            }
+        }
+        return false;
+    }'''
+        t1 = t1.replace(a1, b1, 1)
+        write_text(p1, t1)
+        log('  + noAd：tx/qq 改边界匹配，不再误伤第三方线路')
+
+    # ---- 2+3. 净化请求超时 + 开播前清旧清单 ----
+    p2 = jp('app/src/main/java/com/github/tvbox/osc/player/controller/VodController.java')
+    t2 = read_text(p2)
+    if 'tkU241' in t2:
+        log('  = 清旧清单已加（幂等跳过）')
+        return
+
+    a2 = '''        OkGo.getInstance().cancelTag("m3u8-1");
+        OkGo.getInstance().cancelTag("m3u8-2");
+'''
+    if t2.count(a2) != 1:
+        fail('U241 playM3u8 头锚点未命中 %d' % t2.count(a2), p2)
+    b2 = '''        OkGo.getInstance().cancelTag("m3u8-1");
+        OkGo.getInstance().cancelTag("m3u8-2");
+        // tkU241：上一集的净化清单先清掉，这一集没算好之前别被拿去播
+        try {
+            com.github.tvbox.osc.server.RemoteServer.m3u8Content = null;
+        } catch (Throwable ignored) {
+        }
+'''
+    t2 = t2.replace(a2, b2, 1)
+
+    write_text(p2, t2)
+    log('  + 开播前清掉上一集残留的净化清单')
+
+
+def apply_frame_misalign_generic():
+    """U242：给「没打 DISCONTINUITY 的清单」补一层通用广告块识别，不认源名。
+
+    现状：cleanDecimalPrecisionGroups / cleanFrameRateGroups 只在
+    `hasEndList && contains("#EXT-X-DISCONTINUITY")` 时才跑。而不打该标记、
+    直接无缝拼广告的源占相当一部分，这些源这两招一层都吃不到。
+
+    补法：else 分支走 tkScanAdBlockByDuration()，只看一件事 ——
+    这份清单里绝大多数分片是多长，然后找「连续 3~12 段、每段时长不到它的
+    一半、或超过它的两倍」的块。正片分片时长基本一致，广告素材是另一套节奏，
+    这一点跟是哪家的源、什么域名完全无关。
+
+    为什么不用帧率而用时长：
+      帧率判定对整秒分片（4.0 / 6.0 / 15.0）会返回「中性」，实测 1~20 秒一位小数
+      的时长里只有 58/191 能判出独占帧率，而整秒恰恰是最常见的分片时长 —— 命中率太低。
+
+    四道保险（实测 10 个用例全过）：
+      1) 众数桶必须占全清单一半以上，说明基准明确；杂乱清单直接不动
+      2) 连续 3~12 段才算一块 —— 源中途整体换码率（几十段连着变短）不会中招
+      3) 块总时长超过 120 秒不算广告
+      4) 删超总段数 20% 整体放弃
+    purify() 外层原有的「删超 50% 回退」「结果不是合法清单回退」照样兜底。
+    """
+    p = jp('app/src/main/java/com/github/tvbox/osc/util/M3u8.java')
+    t = read_text(p)
+    if 'tkU242' in t:
+        log('  = 时长离群扫描已加（幂等跳过）')
+        return
+
+    a = """        line = cleanCommonAdMarkers(line);
+        if (hasEndList(line) && line.contains(TAG_DISCONTINUITY)) {
+            line = cleanDecimalPrecisionGroups(line);
+            line = cleanFrameRateGroups(line);
+        }
+        return cleanDiscontinuityGroups(line);
+    }"""
+    if t.count(a) != 1:
+        fail('U242 get() 锚点未命中 %d' % t.count(a), p)
+
+    b = """        line = cleanCommonAdMarkers(line);
+        if (hasEndList(line) && line.contains(TAG_DISCONTINUITY)) {
+            line = cleanDecimalPrecisionGroups(line);
+            line = cleanFrameRateGroups(line);
+        } else {
+            // tkU242：没打 DISCONTINUITY 的清单吃不到上面两招，补一层不依赖标记的时长离群识别
+            line = tkScanAdBlockByDuration(line);
+        }
+        return cleanDiscontinuityGroups(line);
+    }
+
+    /**
+     * tkU242：不依赖任何标记，靠「分片时长离群」找广告块。
+     * 正片分片时长基本一致，广告素材是另一套节奏 —— 只看清单长相，不认是哪家的源。
+     */
+    private static String tkScanAdBlockByDuration(String m3u8Content) {
+        if (m3u8Content == null || m3u8Content.length() == 0) return m3u8Content;
+        String nl = m3u8Content.contains("\\r\\n") ? "\\r\\n" : "\\n";
+        String[] lines = m3u8Content.split(nl.equals("\\r\\n") ? "\\r\\n" : "\\n", -1);
+        int n = lines.length;
+
+        // 1. 收集分片：EXTINF 行下标 + URL 行下标 + 时长
+        java.util.List<int[]> spans = new java.util.ArrayList<>();
+        java.util.List<BigDecimal> durs = new java.util.ArrayList<>();
+        int lastExtinf = -1;
+        for (int i = 0; i < n; i++) {
+            String s = lines[i].trim();
+            if (s.startsWith(TAG_MEDIA_DURATION)) {
+                lastExtinf = i;
+                continue;
+            }
+            if (s.length() == 0 || s.charAt(0) == '#') continue;
+            if (lastExtinf >= 0) {
+                spans.add(new int[]{lastExtinf, i});
+                durs.add(parseExtInfDuration(lines[lastExtinf]));
+                lastExtinf = -1;
+            }
+        }
+        if (spans.size() < 8) return m3u8Content;
+
+        // 2. 众数分桶（四舍五入到 0.1 秒），基准不明确就不动
+        java.util.Map<Long, Integer> bucket = new java.util.HashMap<>();
+        for (BigDecimal d : durs) {
+            long k = d.multiply(BigDecimal.TEN).setScale(0, BigDecimal.ROUND_HALF_UP).longValue();
+            Integer c = bucket.get(k);
+            bucket.put(k, c == null ? 1 : c + 1);
+        }
+        long modeKey = -1;
+        int modeCnt = 0;
+        for (java.util.Map.Entry<Long, Integer> e : bucket.entrySet()) {
+            if (e.getValue() > modeCnt) {
+                modeCnt = e.getValue();
+                modeKey = e.getKey();
+            }
+        }
+        if (modeKey <= 0 || modeCnt * 2 <= spans.size()) return m3u8Content;
+        double M = modeKey / 10.0;
+
+        // 3. 连续离群段成块
+        boolean[] drop = new boolean[spans.size()];
+        int removed = 0;
+        int i = 0;
+        while (i < spans.size()) {
+            double d = durs.get(i).doubleValue();
+            if (!(d < M * 0.5 || d > M * 2.0)) {
+                i++;
+                continue;
+            }
+            int j = i;
+            double blockDur = 0;
+            while (j < spans.size()) {
+                double dj = durs.get(j).doubleValue();
+                if (!(dj < M * 0.5 || dj > M * 2.0)) break;
+                blockDur += dj;
+                j++;
+            }
+            int len = j - i;
+            if (len >= 3 && len <= MAX_FRAME_RATE_AD_BLOCK_SIZE && blockDur <= 120.0) {
+                for (int k = i; k < j; k++) {
+                    drop[k] = true;
+                    removed++;
+                }
+            }
+            i = (j > i) ? j : i + 1;
+        }
+        if (removed == 0) return m3u8Content;
+        if (removed > spans.size() * 0.2) {
+            LOG.i("echo-fixAdM3u8 duration-block suspicious " + removed + "/" + spans.size() + ", skip");
+            return m3u8Content;
+        }
+
+        // 4. 重建，连 EXTINF 一起扔，避免留孤儿标签
+        java.util.Set<Integer> kill = new java.util.HashSet<>();
+        for (int k = 0; k < spans.size(); k++) {
+            if (!drop[k]) continue;
+            int x1 = spans.get(k)[0];
+            int x2 = spans.get(k)[1];
+            for (int x = x1; x <= x2; x++) kill.add(x);
+        }
+        StringBuilder sb = new StringBuilder();
+        for (int k = 0; k < n; k++) {
+            if (kill.contains(k)) continue;
+            sb.append(lines[k]);
+            if (k < n - 1) sb.append(nl);
+        }
+        currentAdCount += removed;
+        LOG.i("echo-fixAdM3u8 duration-block: mode=" + M + "s, removed=" + removed + "/" + spans.size());
+        return sb.toString();
+    }"""
+    t = t.replace(a, b, 1)
+    write_text(p, t)
+    log('  + 时长离群广告块识别（不依赖 DISCONTINUITY，不认源名）')
+
+
+def apply_engine_route_fix():
+    """U243：修内核路由 —— 四件事，全部指向同一个实测现象：
+
+    详情页转圈 → 弹「当前内核播不了，已切到 MPV 重试」→ 切了 MPV 还是播不了。
+
+    1) 那句话本身就不该弹（用户原话「提示跟看广告没区别」），删掉，静默切换。
+    2) 切内核只对「解码/渲染」有用。地址本身不通时，换内核还是同一个地址，
+       纯白等一次。所以切之前先花最多 2.5 秒探一下地址活着没：
+       明确不通（4xx/5xx 或域名根本不存在）→ 不切内核，直接换线路；
+       其余（超时、抖动、拿不准）一律按「活着」放行，最坏等于改动前的行为。
+    3) 源配置里 pl=1（原本表示 IJK）现在被顶到 MPV —— 但 IJK 的语义是「软解兜底」，
+       导到同样吃软解的 EXO 更合理，不该导到一个在 TV 盒子上最容易出问题的内核。
+    4) 点播侧补 MPV 可用性保护：设备加载不了 libmpv 时回落 EXO。
+       直播侧早有这道（LivePlayerManager 的 tvboxMpvOk），点播侧一直是缺的。
+    """
+    # ---- 1. PlayerHelper：pl=1 导向 EXO + MPV 不可用回落 ----
+    p1 = jp('app/src/main/java/com/github/tvbox/osc/util/PlayerHelper.java')
+    t1 = read_text(p1)
+    if 'tkU243' in t1:
+        log('  = 内核路由已修（幂等跳过）')
+    else:
+        a1 = '        if (playerType == 1) playerType = 3;   // tk：IJK 已并入 MPV'
+        if t1.count(a1) != 1:
+            fail('U243 pl=1 锚点未命中 %d' % t1.count(a1), p1)
+        b1 = '''        if (playerType == 1) playerType = 2;   // tkU243：源里写 pl=1（原 IJK）的导到 EXO，别再顶到 MPV
+        // tkU243：设备上 libmpv 加载不了就别硬上，回落 EXO（直播侧早有这道，点播侧一直缺）
+        if (playerType == 3 && !com.github.tvbox.osc.player.MpvKernelPlayer.isSupported(com.github.tvbox.osc.base.App.getInstance())) {
+            playerType = 2;
+        }'''
+        t1 = t1.replace(a1, b1, 1)
+
+        a1b = '        int playerType = Hawk.get(HawkConfig.PLAY_TYPE, 3);   // tk：默认就是唯一内置内核'
+        if t1.count(a1b) != 1:
+            fail('U243 默认内核锚点未命中 %d' % t1.count(a1b), p1)
+        b1b = '        int playerType = Hawk.get(HawkConfig.PLAY_TYPE, 2);   // tkU243：与 App.java、设置页的默认值 2(EXO) 对齐'
+        t1 = t1.replace(a1b, b1b, 1)
+        write_text(p1, t1)
+        log('  + pl=1 导到 EXO + MPV 不可用回落 EXO + 默认值对齐')
+
+    # ---- 2. PlayFragment：删 Toast + 切前探地址 ----
+    p2 = jp('app/src/main/java/com/github/tvbox/osc/ui/fragment/PlayFragment.java')
+    t2 = read_text(p2)
+    if 'tkU243' in t2:
+        log('  = 切内核提示与探测已处理（幂等跳过）')
+        return
+
+    a2 = '            int tkPl = mVodPlayerCfg.optInt("pl", 3);'
+    if t2.count(a2) != 1:
+        fail('U243 tkPl 锚点未命中 %d' % t2.count(a2), p2)
+    t2 = t2.replace(a2, '            int tkPl = mVodPlayerCfg.optInt("pl", 2);   // tkU243：默认按 EXO 算，与全局默认一致', 1)
+
+    a3 = '''            tkEngineSwitched = true;               // tkU205：一次播放只兜底切一次
+            tkEngineSwitchedAt = System.currentTimeMillis();   // tkU220
+            mVodPlayerCfg.put("pl", tkTo);          // tkU205：只改内存，不写 mVodInfo.playerCfg
+            if (mController != null) mController.setPlayerConfig(mVodPlayerCfg);
+            LOG.i("echo-auto kernel: " + tkPl + " -> " + tkTo);
+            try {
+                Toast.makeText(mContext, "当前内核播不了，已切到 " + PlayerHelper.getPlayerName(tkTo) + " 重试", Toast.LENGTH_SHORT).show();
+            } catch (Throwable ignored) {
+            }
+            stopParse();
+            if (mVideoView != null) mVideoView.release();
+            goPlayUrl(webPlayUrl, webHeaderMap);    // tkU205：复用已解析地址，不再重跑解析
+            return true;'''
+    if t2.count(a3) != 1:
+        fail('U243 切内核执行块锚点未命中 %d' % t2.count(a3), p2)
+
+    b3 = '''            final int tkToF = tkTo;
+            final int tkPlF = tkPl;
+            tkEngineSwitched = true;               // tkU205：一次播放只兜底切一次（探测期间也占锁，防重入）
+            tkEngineSwitchedAt = System.currentTimeMillis();   // tkU220
+            // tkU243：不再弹「已切到 MPV 重试」。切得成切不成都别打扰用户。
+            // tkU243：换内核换的是解码器，地址不变 —— 地址本身不通时切内核纯属白等。
+            // 先探一下地址，明确不通就跳过切内核直接换线路；拿不准（超时/抖动）照旧切。
+            tkProbeUrlThen(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        mVodPlayerCfg.put("pl", tkToF);          // tkU205：只改内存，不写 mVodInfo.playerCfg
+                        if (mController != null) mController.setPlayerConfig(mVodPlayerCfg);
+                        LOG.i("echo-auto kernel: " + tkPlF + " -> " + tkToF);
+                        stopParse();
+                        if (mVideoView != null) mVideoView.release();
+                        goPlayUrl(webPlayUrl, webHeaderMap);    // tkU205：复用已解析地址，不再重跑解析
+                    } catch (Throwable th) {
+                        th.printStackTrace();
+                        tkEngineSwitched = false;
+                        tkEngineSwitchedAt = 0L;
+                    }
+                }
+            }, new Runnable() {
+                @Override
+                public void run() {
+                    // 地址明确不通：换内核没用，换线路才有用
+                    LOG.i("echo-auto kernel: url unreachable, skip switch");
+                    tkEngineSwitched = false;
+                    tkEngineSwitchedAt = 0L;
+                    if (!tryNextLineIfEnabled()) {
+                        stopMusicSessionForFailedPlayback();
+                        setTip("播放超时", false, true);
+                    }
+                }
+            });
+            return true;'''
+    t2 = t2.replace(a3, b3, 1)
+
+    a4 = '    void handleSwitchLinePlayTimeout() {'
+    if t2.count(a4) != 1:
+        fail('U243 探测方法插入点未命中 %d' % t2.count(a4), p2)
+    b4 = '''    /**
+     * tkU243：切内核前确认地址还活着。
+     * 只把「明确不通」判死：4xx/5xx，或域名根本解析不出来。
+     * 超时、连接被拒、证书错等一律按「活着」放行 —— 保证最坏情况等于改动前的行为，
+     * 不会因为一次网络抖动就把用户从当前线路踢走。判据只看 HTTP 状态，跟是哪家的源无关。
+     */
+    private void tkProbeUrlThen(final Runnable onReachable, final Runnable onUnreachable) {
+        final String u = webPlayUrl;
+        final HashMap<String, String> hs = (webHeaderMap == null) ? null : new HashMap<>(webHeaderMap);
+        if (u == null || u.isEmpty()) {
+            if (mHandler != null) mHandler.post(onUnreachable);
+            return;
+        }
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                int code = -1;
+                java.net.HttpURLConnection c = null;
+                try {
+                    java.net.URL uu = new java.net.URL(u);
+                    c = (java.net.HttpURLConnection) uu.openConnection();
+                    c.setConnectTimeout(2500);
+                    c.setReadTimeout(2500);
+                    c.setInstanceFollowRedirects(true);
+                    c.setRequestMethod("GET");
+                    c.setRequestProperty("Range", "bytes=0-2047");
+                    if (hs != null) {
+                        for (Map.Entry<String, String> e : hs.entrySet()) {
+                            try {
+                                c.setRequestProperty(e.getKey(), e.getValue());
+                            } catch (Throwable ignored) {
+                            }
+                        }
+                    }
+                    code = c.getResponseCode();
+                } catch (java.net.UnknownHostException uhe) {
+                    code = -404;   // 域名根本不存在，这是最明确的死
+                } catch (Throwable t) {
+                    code = -1;     // 拿不准，按活着放行
+                } finally {
+                    if (c != null) {
+                        try {
+                            c.disconnect();
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                }
+                final boolean dead = (code == -404) || (code >= 400 && code < 600);
+                LOG.i("echo-tkProbe: code=" + code + (dead ? " unreachable" : " pass"));
+                if (mHandler == null) return;
+                mHandler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (dead) onUnreachable.run();
+                        else onReachable.run();
+                    }
+                });
+            }
+        }).start();
+    }
+
+    void handleSwitchLinePlayTimeout() {'''
+    t2 = t2.replace(a4, b4, 1)
+
+    write_text(p2, t2)
+    log('  + 删掉切内核提示；切之前先探地址，地址硬死就换线路')
+
+
+def apply_sort_content_accept_u248():
+    """U248：首页源「有的出现不了 + 加载特别慢」—— 判定把「没分类」当成「源坏了」。
+
+    现场对得上：配置里的源一个没少，但首页分类条是空的；切过去转很久也没东西。
+
+    根因是同一个错误假设被写进了四处：
+      「首页没返回分类 = 这个源坏了」
+    但苹果CMS 系的 JSON 站（type1）首页常常只回列表、不回分类，
+    分类要靠另一次 ac=list 请求才给。对这类站，这个假设是错的。
+
+    于是发生了什么：
+      主请求成功（有列表）→ 判成「没分类所以坏」→ 降档再打一次 http（白等一整个超时）
+      http 回来还是没分类 → 兜底 → 缓存也不认这种结果 → 最后 post 空
+      首页收到空 → 分类条空白 → 看起来「这个源没了」
+    而且因为这种结果从来不进缓存，每次切过去都要重走一遍 —— 就是「越用越慢」。
+
+    修法：统一成一个判据 —— 有分类算可用，只有列表内容也算可用。
+    主请求命中、缓存写入、缓存读取、兜底四处共用，不再各写各的。
+    """
+    p = jp('app/src/main/java/com/github/tvbox/osc/viewmodel/SourceViewModel.java')
+    t = read_text(p)
+    if 'tkU248' in t:
+        log('  = 首页源判定已放宽（幂等跳过）')
+        return
+
+    # 0) 新增统一判据，放在 tkSortUsable 之前
+    a = '    private boolean tkSortUsable(AbsSortXml x) {'
+    if t.count(a) != 1:
+        fail('U248 判据插入锚点未命中 %d' % t.count(a), p)
+    b = '''    // tkU248：这个源到底有没有可用数据 —— 有分类算，只有列表内容也算。
+    // 苹果CMS 系 JSON 站首页常常只回列表、分类另请求，不能因为没分类就判它坏。
+    private static boolean tkSortHasContent(AbsSortXml x) {
+        try {
+            if (x == null) return false;
+            if (x.classes != null && x.classes.sortList != null && !x.classes.sortList.isEmpty()) return true;
+            if (x.list != null && x.list.videoList != null && !x.list.videoList.isEmpty()) return true;
+            if (x.videoList != null && !x.videoList.isEmpty()) return true;
+            return false;
+        } catch (Throwable e) {
+            return false;
+        }
+    }
+
+    private boolean tkSortUsable(AbsSortXml x) {'''
+    t = t.replace(a, b, 1)
+
+    # 1) tkSortUsable 放宽（降档判定与 U226 空壳判定都靠它）
+    a = '            return x != null && x.classes != null && x.classes.sortList != null && !x.classes.sortList.isEmpty();'
+    if t.count(a) != 1:
+        fail('U248 tkSortUsable 判据未命中 %d' % t.count(a), p)
+    b = '            return tkSortHasContent(x);   // tkU248：有内容就算可用，不再强制要有分类'
+    t = t.replace(a, b, 1)
+
+    # 2) 缓存命中：有内容就能用
+    a = 'if (cached != null && cached.classes != null && cached.classes.sortList != null && !cached.classes.sortList.isEmpty()) {'
+    if t.count(a) != 1:
+        fail('U248 缓存命中锚点未命中 %d' % t.count(a), p)
+    b = 'if (tkSortHasContent(cached)) {   // tkU248：有内容就能用，不必非要有分类'
+    t = t.replace(a, b, 1)
+
+    # 3) 缓存写入：有内容就存，否则每次切过去都要重拉
+    a = '''        if (!shouldBypassSortCache(sourceKey, sourceBean) && !hasActionSort(sortXml)
+                && sortXml != null && sortXml.classes != null && sortXml.classes.sortList != null
+                && !sortXml.classes.sortList.isEmpty()) {   // tk：U180 一条分类都没有的结果绝不进缓存
+            sortCache.put(sourceKey, sortXml);
+        }'''
+    if t.count(a) != 1:
+        fail('U248 缓存写入锚点未命中 %d' % t.count(a), p)
+    b = '''        if (!shouldBypassSortCache(sourceKey, sourceBean) && !hasActionSort(sortXml)
+                && tkSortHasContent(sortXml)) {   // tkU248：有分类或有列表内容都缓存；只认分类会让这类源每次都重拉
+            sortCache.put(sourceKey, sortXml);
+        }'''
+    t = t.replace(a, b, 1)
+
+    # 4) 兜底：缓存里有内容就用，别急着置空
+    a = '''            if (tkKeep != null && tkKeep.classes != null && tkKeep.classes.sortList != null
+                    && !tkKeep.classes.sortList.isEmpty()) {'''
+    if t.count(a) != 1:
+        fail('U248 兜底锚点未命中 %d' % t.count(a), p)
+    b = '''            if (tkSortHasContent(tkKeep)) {   // tkU248：缓存里有列表内容也算有东西可看'''
+    t = t.replace(a, b, 1)
+
+    # 5) 降档重试加总预算：一轮里别让几十个源排队各多等一个超时
+    a = '            if (tkLast != null && tkNow - tkLast < 15000L) return false;   // tkU223：15 秒内已换过，别重复打'
+    if t.count(a) != 1:
+        fail('U248 降档节流锚点未命中 %d' % t.count(a), p)
+    b = '''            if (tkLast != null && tkNow - tkLast < 15000L) return false;   // tkU223：15 秒内已换过，别重复打
+            // tkU248：一轮首页里降档次数有上限。否则一堆死源各多等一个超时，
+            // 3 个线程的池子会被占住，活源排在后面一起变慢。
+            if (tkNow - tkDegradeWindowStart > 60000L) {
+                tkDegradeWindowStart = tkNow;
+                tkDegradeCount = 0;
+            }
+            if (tkDegradeCount >= 8) return false;
+            tkDegradeCount += 1;'''
+    t = t.replace(a, b, 1)
+
+    # 6) 预算字段
+    a = '    private static final java.util.Map<String, Long> tkSortDegraded = new java.util.concurrent.ConcurrentHashMap<>();'
+    if t.count(a) != 1:
+        fail('U248 预算字段锚点未命中 %d' % t.count(a), p)
+    b = '''    private static final java.util.Map<String, Long> tkSortDegraded = new java.util.concurrent.ConcurrentHashMap<>();
+    private static long tkDegradeWindowStart = 0L;   // tkU248：降档预算窗口起点
+    private static int tkDegradeCount = 0;           // tkU248：窗口内已降档次数'''
+    t = t.replace(a, b, 1)
+
+    write_text(p, t)
+    log('  + SourceViewModel：有内容即算可用（命中/缓存/兜底四处统一）+ 降档预算 8 次/分钟')
+
+
+def apply_null_guard_u247():
+    """U247：片库那类站播放闪退 —— OkGo 回调里没判 body 为空，NPE 直接崩主线程。
+
+    现场对得上：详情页转圈 → 闪退，且是「某些片必崩、别的片正常」。
+    原因是 OkGo 的 `response.body()` 在「HTTP 200 但 body 为空」时返回 null
+    （半死不活的 CDN、gzip 解出来是空、被中间层掐断都这样）。
+    紧接着 `content.startsWith("#EXTM3U")` 就是一次空指针。
+    回调跑在主线程、没人接这个异常 —— 表现就是闪退，不是「播不了」。
+
+    这里只补判空：拉不到清单就当这条线路没净化过，直接播原地址，
+    交给下游的 IO 错误分流去换线路。不新增任何提示、不改行为。
+    """
+    p = jp('app/src/main/java/com/github/tvbox/osc/player/controller/VodController.java')
+    t = read_text(p)
+    if 'tkU247' in t:
+        log('  = 空响应防护已在（幂等跳过）')
+        return
+
+    # 1) 主清单回调：body 为空时 startsWith 必崩
+    a = '''                        String content = response.body();
+                        if (!content.startsWith("#EXTM3U")) {
+                            listener.startPlayUrl(url, headers);
+                            return;
+                        }'''
+    if t.count(a) != 1:
+        fail('U247 主清单判空锚点未命中 %d' % t.count(a), p)
+    b = '''                        String content = response.body();
+                        // tkU247：body 为空时 startsWith 是空指针，回调在主线程 →
+                        // 直接闪退。空响应就当没清单，播原地址交给下游分流。
+                        if (content == null || content.length() == 0) {
+                            LOG.i("echo-m3u8-empty-body, play raw: " + url);
+                            listener.startPlayUrl(url, headers);
+                            return;
+                        }
+                        if (!content.startsWith("#EXTM3U")) {
+                            listener.startPlayUrl(url, headers);
+                            return;
+                        }'''
+    t = t.replace(a, b, 1)
+
+    # 2) 子清单回调：空 body 进来会让净化落空，回落原地址更稳
+    a = '''                        String content = response.body();
+                        LOG.i("echo-m3u82-to-play");
+                        processM3u8Content(forwardUrl, content, headers);'''
+    if t.count(a) != 1:
+        fail('U247 子清单判空锚点未命中 %d' % t.count(a), p)
+    b = '''                        String content = response.body();
+                        LOG.i("echo-m3u82-to-play");
+                        // tkU247：子清单空响应同样别往下走，回落主地址
+                        if (content == null || content.length() == 0) {
+                            listener.startPlayUrl(fallbackUrl, headers);
+                            return;
+                        }
+                        processM3u8Content(forwardUrl, content, headers);'''
+    t = t.replace(a, b, 1)
+
+    write_text(p, t)
+    log('  + VodController：主/子清单 body 判空（治「某些片播放闪退」）')
+
+
+def apply_mpv_stutter_fix_u246():
+    """U246：MPV「播一秒停一秒」—— 缓存水位压得太浅，不是软件本身就这样。
+
+    机制（mpv 原生行为，不是 bug 代码）：
+      demuxer-readahead-secs = N   → demuxer 最多只领先播放进度 N 秒，稳态缓存上限就是 N 秒
+      cache-pause-wait = W         → 缓存降到 W 秒以下就暂停，等涨回 N 秒再继续
+    U206 为了起播快把 N 压到 2、W 压到 1。HLS 分片多是 1~4 秒，于是：
+      缓存 2 秒 → 播掉 1 片剩 1 秒 → 正好触到 W=1 → 暂停 → 读 1 片回 2 秒 → 继续
+    这就成了「播一秒、停一秒」的稳定循环。EXO 不这样，是因为它一次攒几十秒。
+
+    修法：把稳态水位抬上去，起播速度不动 —— cache-pause-initial=no 还在，
+    首帧依旧不等缓存。N=10 / W=4，1 秒分片的源永远碰不到暂停阈值。
+    直播那组同步抬（delay 敏感，抬到 6 秒，cache-pause 仍关着不等缓存）。
+    """
+    p = jp('app/src/main/java/com/github/tvbox/osc/player/MpvKernelPlayer.java')
+    t = read_text(p)
+    if 'tkU246' in t:
+        log('  = MPV 卡顿口径已修（幂等跳过）')
+        return
+
+    # 点播：暂停阈值 1 → 4 秒
+    a = 'opt("cache-pause-wait", "1");       // tkU206：2 秒 → 1 秒（原来固定白等两秒）'
+    if t.count(a) != 1:
+        fail('U246 暂停阈值锚点未命中 %d' % t.count(a), p)
+    b = 'opt("cache-pause-wait", "4");       // tkU246：1 秒 → 4 秒。1 秒的阈值下，1 秒分片的源必然周期性暂停'
+    t = t.replace(a, b, 1)
+
+    # 点播：预读 2 → 10 秒（起播不受影响，首帧仍不等缓存）
+    a = 'opt("demuxer-readahead-secs", "2"); // tkU206：4 秒 → 2 秒，首帧来得更早'
+    if t.count(a) != 1:
+        fail('U246 点播预读锚点未命中 %d' % t.count(a), p)
+    b = 'opt("demuxer-readahead-secs", "10"); // tkU246：2 秒 → 10 秒。稳态缓存要有余量，首帧靠 cache-pause-initial=no 保'
+    t = t.replace(a, b, 1)
+
+    # 直播：预读 3 → 6 秒（两处：initPlayer 与复用实例）
+    a = 'opt("demuxer-readahead-secs", "3");'
+    if t.count(a) != 2:
+        fail('U246 直播预读锚点应 2 处，实际 %d' % t.count(a), p)
+    b = 'opt("demuxer-readahead-secs", "6");   // tkU246：3 秒 → 6 秒，直播也别让缓冲浅到一抖就停'
+    t = t.replace(a, b)
+
+    # 直播：缓存上限 6 → 10 秒（预读抬到 6，上限必须更大，否则 6 秒读不满）
+    a = 'opt("cache-secs", "6");'
+    if t.count(a) != 2:
+        fail('U246 直播缓存上限锚点应 2 处，实际 %d' % t.count(a), p)
+    b = 'opt("cache-secs", "10");              // tkU246：6 秒 → 10 秒'
+    t = t.replace(a, b)
+
+    # 复用实例那组（tkApplyReuseOpts）注释不带文字，锚点不同，必须单独改 ——
+    # 漏了它的后果：第一个视频正常，从第二个视频起又被设回 1 秒水位，照样一秒一停
+    a = '''            opt("cache-pause-wait", "1");       // tkU206
+            opt("demuxer-readahead-secs", "2"); // tkU206'''
+    if t.count(a) != 1:
+        fail('U246 复用实例水位锚点未命中 %d' % t.count(a), p)
+    b = '''            opt("cache-pause-wait", "4");       // tkU246：与 initPlayer 对齐，否则复用实例又把水位压回 1 秒
+            opt("demuxer-readahead-secs", "10"); // tkU246'''
+    t = t.replace(a, b, 1)
+
+    # 卡顿 3 次后的应急抬水位（U206b）：原来抬到 预读 4 / 阈值 2，
+    # 基线已经是 10 / 4 —— 这段不改等于「卡了之后反而把水位降下去」
+    a = '''                            MPVLib.setPropertyString("cache-secs", "20");
+                            MPVLib.setPropertyString("demuxer-readahead-secs", "4");
+                            MPVLib.setPropertyString("cache-pause-wait", "2");'''
+    if t.count(a) != 1:
+        fail('U246 应急抬水位锚点未命中 %d' % t.count(a), p)
+    b = '''                            MPVLib.setPropertyString("cache-secs", "30");
+                            MPVLib.setPropertyString("demuxer-readahead-secs", "20");
+                            MPVLib.setPropertyString("cache-pause-wait", "8");   // tkU246：必须是「抬」，比基线 10/4 更高'''
+    t = t.replace(a, b, 1)
+
+    write_text(p, t)
+    log('  + MpvKernelPlayer：点播预读 2→10s / 暂停阈值 1→4s；直播预读 3→6s / 上限 6→10s')
+
+
+def apply_code_audit_fix_u245():
+    """U245：U225~U244 全量复检后的修复。六处，全部是通用容错，不认源名、不记忆站点。
+
+    复检发现的问题（按危害从大到小）：
+      1  探地址把 4xx 一律判死。403/405/416/429 属于权限、请求方法、限流层 ——
+         播放器带完整 header 用完整 GET 能播，探针被拒不等于地址死。
+         误判后会跳过切内核、径直走到「播放超时」，把能救的片判死。
+      2  按容器后缀预判 MPV 时没查 libmpv 能否加载。预判成 MPV 而设备加载不了，
+         等于把「可能失败一次」提前成「必然失败」。
+      3  错误码没有时效。上一集的解码错误会串到这一集，把 IO 失败误判成
+         「解码失败，该软解重试」，白折腾一趟。
+      4  换集只重置「已切内核」锁，没重置「已软解重试」锁和强制软解标记。
+      5  IO 类错误注释写着「交给换线路」，实现上只 return false，实际还要绕到
+         tkAutoEngineSwitch 再探一次地址，探不通才换线 —— 白等 2.5~5 秒。
+      6  打了 DISCONTINUITY 的清单吃不到时长离群识别：广告块与正片同域名、
+         同路径、同时长精度时，比精度和比帧率两招都看不见它。
+    """
+    # ---------------- 1 / 2 / 4 / 5：PlayFragment ----------------
+    p = jp('app/src/main/java/com/github/tvbox/osc/ui/fragment/PlayFragment.java')
+    t = read_text(p)
+    if 'tkU245' in t:
+        log('  = 播放侧复检修复已在（幂等跳过）')
+    else:
+        # 1 探地址判死标准
+        a = '                final boolean dead = (code == -404) || (code >= 400 && code < 600);'
+        if t.count(a) != 1:
+            fail('U245 探地址判死锚点未命中 %d' % t.count(a), p)
+        b = '''                // tkU245：只认「地址本身没内容」才判死。
+                // 401/403/405/406/416/429 属于权限、请求方法、限流层 —— 播放器带着
+                // 完整 header 用完整 GET 能播，探针被拒不等于地址死。原来一律 4xx 判死，
+                // 会把本来切个内核就能播的片，直接判成「播放超时」。
+                // 5xx 保留判死：服务端真挂了，换内核也白搭，早换线路更省时间。
+                final boolean dead = (code == -404)          // 域名根本不存在
+                        || code == 404 || code == 410        // 资源确实没了
+                        || (code >= 500 && code < 600);      // 服务端确实挂了'''
+        t = t.replace(a, b, 1)
+
+        # 2 预判 MPV 前查能力
+        a = '''                                int tkGuess = tkGuessKernelByUrl(url);
+                                if (tkGuess > 0 && mVodPlayerCfg != null'''
+        if t.count(a) != 1:
+            fail('U245 预判内核锚点未命中 %d' % t.count(a), p)
+        b = '''                                int tkGuess = tkGuessKernelByUrl(url);
+                                // tkU245：预判到 MPV，但设备上加载不了 libmpv 时预判作废，
+                                // 回落原逻辑 —— 否则等于把「可能失败一次」提前成「必然失败」。
+                                if (tkGuess == 3 && !com.github.tvbox.osc.player.MpvKernelPlayer.isSupported(
+                                        com.github.tvbox.osc.base.App.getInstance())) {
+                                    tkGuess = -1;
+                                }
+                                if (tkGuess > 0 && mVodPlayerCfg != null'''
+        t = t.replace(a, b, 1)
+
+        # 3 错误码时效（读取侧）
+        a = '''        if (code <= 0) return false;
+
+        // IO / 网络：换内核没意义，放过去让换线路接手
+        if (code >= 2001 && code <= 2009) {
+            LOG.i("echo-tkRoute: io err " + code + ", skip engine switch");
+            return false;
+        }'''
+        if t.count(a) != 1:
+            fail('U245 错误码分流锚点未命中 %d' % t.count(a), p)
+        b = '''        if (code <= 0) return false;
+        // tkU245：只认「刚刚」报的错。放久了的码是上一集残留，
+        // 拿它指挥这一集会把 IO 失败误判成解码失败，白做一趟软解重试。
+        try {
+            if (System.currentTimeMillis() - com.github.tvbox.osc.player.ExoPlayer.tkLastErrorAt > 8000L) return false;
+        } catch (Throwable ignored) {
+        }
+
+        // IO / 网络：换内核没意义 —— 两个内核请求的是同一个地址。
+        // tkU245：原来这里只 return false，实际还要绕到 tkAutoEngineSwitch 再探一次地址，
+        // 探不通才换线，白等 2.5~5 秒。既然已经确定换内核没用，就直接换线路。
+        if (code >= 2001 && code <= 2009) {
+            LOG.i("echo-tkRoute: io err " + code + ", go next line");
+            if (tryNextLineIfEnabled()) return true;
+            return false;
+        }'''
+        t = t.replace(a, b, 1)
+
+        # 4 换集重置软解锁
+        a = '        tkEngineSwitched = false;   // tkU205：新的一集重新允许兜底一次'
+        if t.count(a) != 1:
+            fail('U245 换集重置锚点未命中 %d' % t.count(a), p)
+        b = '''        tkEngineSwitched = false;   // tkU205：新的一集重新允许兜底一次
+        tkSoftRetried = false;      // tkU245：新的一集也重新允许软解重试
+        tkSoftRetryPending = false;
+        try {
+            com.github.tvbox.osc.player.ExoPlayer.tkForceSoft = false;
+            com.github.tvbox.osc.player.ExoPlayer.tkLastErrorAt = 0L;
+        } catch (Throwable ignored) {
+        }'''
+        t = t.replace(a, b, 1)
+
+        # 4b goPlayUrl 清标记处补清时间戳
+        a = '                com.github.tvbox.osc.player.ExoPlayer.tkLastErrorCode = 0;'
+        if t.count(a) != 1:
+            fail('U245 goPlayUrl 清码锚点未命中 %d' % t.count(a), p)
+        b = '''                com.github.tvbox.osc.player.ExoPlayer.tkLastErrorCode = 0;
+                com.github.tvbox.osc.player.ExoPlayer.tkLastErrorAt = 0L;   // tkU245'''
+        t = t.replace(a, b, 1)
+
+        write_text(p, t)
+        log('  + PlayFragment：探地址判死收紧 / 预判查能力 / 错误码时效 / 换集重置 / IO 直达换线')
+
+    # ---------------- 3：ExoPlayer 记错误时间 ----------------
+    p = jp('app/src/main/java/com/github/tvbox/osc/player/ExoPlayer.java')
+    t = read_text(p)
+    if 'tkU245' in t:
+        log('  = ExoPlayer 复检修复已在（幂等跳过）')
+    else:
+        a = '    public static int tkLastErrorCode = 0;'
+        if t.count(a) != 1:
+            fail('U245 错误码字段锚点未命中 %d' % t.count(a), p)
+        b = '''    public static int tkLastErrorCode = 0;
+    // tkU245：这个码是什么时候报的。超过 8 秒就不再拿它指挥播放 ——
+    // 否则上一集的解码错误会串到这一集，把 IO 失败误判成「该软解重试」。
+    public static long tkLastErrorAt = 0L;'''
+        t = t.replace(a, b, 1)
+
+        a = '        tkLastErrorCode = (error == null) ? 0 : error.errorCode;   // tkU244'
+        if t.count(a) != 1:
+            fail('U245 错误码记录锚点未命中 %d' % t.count(a), p)
+        b = '''        tkLastErrorCode = (error == null) ? 0 : error.errorCode;   // tkU244
+        tkLastErrorAt = System.currentTimeMillis();                // tkU245'''
+        t = t.replace(a, b, 1)
+        write_text(p, t)
+        log('  + ExoPlayer：错误码加时间戳')
+
+    # ---------------- 6：M3u8 有 DISCONTINUITY 也补一层时长离群 ----------------
+    p = jp('app/src/main/java/com/github/tvbox/osc/util/M3u8.java')
+    t = read_text(p)
+    if 'tkU245' in t:
+        log('  = M3u8 复检修复已在（幂等跳过）')
+    else:
+        a = '''            line = cleanDecimalPrecisionGroups(line);
+            line = cleanFrameRateGroups(line);
+        } else {'''
+        if t.count(a) != 1:
+            fail('U245 时长离群补跑锚点未命中 %d' % t.count(a), p)
+        b = '''            line = cleanDecimalPrecisionGroups(line);
+            line = cleanFrameRateGroups(line);
+            // tkU245：打了 DISCONTINUITY 的清单原来只吃上面两招（比精度、比帧率）。
+            // 广告块跟正片同域名、同路径、同时长精度时，这两招都看不见它。
+            // 只在「整组一个都没删掉」时补跑，避免与上面的删除叠加放大误删。
+            if (currentAdCount == 0) line = tkScanAdBlockByDuration(line);
+        } else {'''
+        t = t.replace(a, b, 1)
+        write_text(p, t)
+        log('  + M3u8：有 DISCONTINUITY 时也补时长离群（仅当没删到东西）')
+
+
+def apply_error_code_routing():
+    """U244：播放失败按「错误码」分流兜底动作，不再一律切内核。
+
+    现状：不管什么原因失败，处理路径都是「切内核 → 换线路」。但这两件事针对的故障完全不同：
+      · IO/网络类失败（地址死了、404、连不上）→ 换内核没用，两个内核拉同一个地址；
+      · 解码器类失败（格式超能力、解不出来）→ 换线路没用，同一条地址换个源还是这个编码。
+    一律切的后果就是「切了还是不行」，还多等一次。
+
+    改法：ExoPlayer.onPlayerError 把 Media3 的 errorCode 记下来，PlayFragment 按码分流：
+      2xxx IO/网络         → 直接换线路（跳过切内核）
+      4xxx 解码器          → 先同内核改 ffmpeg 软解重试（新增），再切内核
+      3xxx 容器/清单       → 切内核（MPV 的 demuxer 更宽），原逻辑
+      其他 / 拿不到码      → 原逻辑，行为不变
+
+    软解这条路为什么能成：存包里的 media3-ffmpeg-decoder 带着
+    ExperimentalFfmpegVideoRenderer + libffmpegJNI.so，只是默认 EXTENSION_RENDERER_MODE_ON
+    让硬解排在前面且「系统说自己支持」就永远轮不到软解。重试时把模式换成 PREFER，
+    ffmpeg 视频渲染器排到第一位，就真的走软解了。零体积代价，库本来就在包里。
+
+    全程静默：不弹任何提示。
+    """
+    # ---- 1. ExoPlayer：记录错误码 + 软解开关生效 ----
+    p1 = jp('app/src/main/java/com/github/tvbox/osc/player/ExoPlayer.java')
+    t1 = read_text(p1)
+    if 'tkU244' in t1:
+        log('  = 错误码已记录（幂等跳过）')
+    else:
+        a1 = '''    @Override
+    public void onPlayerError(androidx.media3.common.PlaybackException error) {
+        tkDropTopBitrate();   // tkU208e：报错先退回自适应，别拿着最高码率反复撞同一个坑
+        super.onPlayerError(error);
+    }'''
+        if t1.count(a1) != 1:
+            fail('U244 onPlayerError 锚点未命中 %d' % t1.count(a1), p1)
+        b1 = '''    // tkU244：最近一次播放错误的 Media3 错误码。0 = 没有 / 不是 EXO 报的。
+    public static int tkLastErrorCode = 0;
+    // tkU244：true 表示这次起播强制走 ffmpeg 软解（解码失败后自动重试用）
+    public static boolean tkForceSoft = false;
+
+    @Override
+    public void onPlayerError(androidx.media3.common.PlaybackException error) {
+        tkLastErrorCode = (error == null) ? 0 : error.errorCode;   // tkU244
+        LOG.i("echo-exo-err: code=" + tkLastErrorCode + " msg=" + (error == null ? "" : error.getMessage()));
+        tkDropTopBitrate();   // tkU208e：报错先退回自适应，别拿着最高码率反复撞同一个坑
+        super.onPlayerError(error);
+    }'''
+        t1 = t1.replace(a1, b1, 1)
+
+        a2 = '''                .setEnableDecoderFallback(true)
+                .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON);'''
+        if t1.count(a2) != 1:
+            fail('U244 渲染器模式锚点未命中 %d' % t1.count(a2), p1)
+        b2 = '''                .setEnableDecoderFallback(true)
+                // tkU244：ON 模式下 ffmpeg 视频渲染器排在硬解后面，而「系统声称支持」时
+                // 它永远轮不到 —— 老盒子播 4K HEVC / 10bit 就是这种黑屏。
+                // 解码失败重试时切 PREFER，把 ffmpeg 视频渲染器排到第一位，真的走软解。
+                // 库和渲染器本来就在包里（libffmpegJNI.so + ExperimentalFfmpegVideoRenderer）。
+                .setExtensionRendererMode(tkForceSoft
+                        ? DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
+                        : DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON);'''
+        t1 = t1.replace(a2, b2, 1)
+        write_text(p1, t1)
+        log('  + EXO 记录错误码；tkForceSoft 时切 PREFER 走 ffmpeg 软解')
+
+    # ---- 2. PlayFragment：错误码分流 ----
+    p2 = jp('app/src/main/java/com/github/tvbox/osc/ui/fragment/PlayFragment.java')
+    t2 = read_text(p2)
+    if 'tkU244' in t2:
+        log('  = 错误码分流已加（幂等跳过）')
+        return
+
+    a3 = '''    private boolean tkEngineSwitched = false;'''
+    if t2.count(a3) != 1:
+        fail('U244 字段锚点未命中 %d' % t2.count(a3), p2)
+    b3 = '''    private boolean tkEngineSwitched = false;
+    private boolean tkSoftRetried = false;       // tkU244：本次起播是否已做过软解重试
+    private boolean tkSoftRetryPending = false;  // tkU244：标记这次 goPlayUrl 是软解重试发起的'''
+    t2 = t2.replace(a3, b3, 1)
+
+    a4 = '''        tkUrlReady = true;   // tk：地址到手，允许自动降级内核'''
+    if t2.count(a4) != 1:
+        fail('U244 goPlayUrl 锚点未命中 %d' % t2.count(a4), p2)
+    b4 = '''        tkUrlReady = true;   // tk：地址到手，允许自动降级内核
+        // tkU244：新一次起播把上一轮的错误码和软解标记清掉；
+        // 但如果是软解重试自己发起的，就保留标记（否则刚设上就被自己清了）
+        if (!tkSoftRetryPending) {
+            try {
+                com.github.tvbox.osc.player.ExoPlayer.tkForceSoft = false;
+                com.github.tvbox.osc.player.ExoPlayer.tkLastErrorCode = 0;
+            } catch (Throwable ignored) {
+            }
+            tkSoftRetried = false;
+        }
+        tkSoftRetryPending = false;'''
+    t2 = t2.replace(a4, b4, 1)
+
+    a5 = '''        if (tkAutoEngineSwitch(err)) return;   // tk：EXO 拿到地址后仍播不了 → 降级 MPV（只一次）'''
+    if t2.count(a5) != 1:
+        fail('U244 errorWithRetry 锚点未命中 %d' % t2.count(a5), p2)
+    b5 = '''        // tkU244：先按错误码决定该做什么，别一律切内核
+        if (tkRouteByErrorCode()) return;
+        if (tkAutoEngineSwitch(err)) return;   // tk：EXO 拿到地址后仍播不了 → 降级 MPV（只一次）'''
+    t2 = t2.replace(a5, b5, 1)
+
+    a6 = '''    private boolean tkAutoEngineSwitch(String err) {'''
+    if t2.count(a6) != 1:
+        fail('U244 分流方法插入点未命中 %d' % t2.count(a6), p2)
+    b6 = '''    /**
+     * tkU244：按 Media3 错误码决定这次失败该走哪条兜底。
+     *
+     * 返回 true 表示「已经接管，后面的切内核别再动」。
+     * 判据只看错误码，跟是哪家的源、什么域名无关。
+     *
+     *  4001 解码器初始化失败 / 4002 查询失败 / 4003 解码失败
+     *  4004 格式超出设备能力 / 4005 格式不支持
+     *      → 同一个地址换内核还是同一个编码，先同内核改 ffmpeg 软解重试，最可能救回来
+     *
+     *  2001~2009 IO/网络（连不上、超时、404、403、明文限制…）
+     *      → 地址层面的问题，换内核等于拿同一个坏地址再撞一次，直接交给后面的换线路
+     *
+     *  其余（3001 容器坏、3002 清单坏、1004 超时…）
+     *      → 不接管，保持原来的切内核行为，行为不变
+     */
+    private boolean tkRouteByErrorCode() {
+        int code = 0;
+        try {
+            code = com.github.tvbox.osc.player.ExoPlayer.tkLastErrorCode;
+        } catch (Throwable ignored) {
+        }
+        if (code <= 0) return false;
+
+        // IO / 网络：换内核没意义，放过去让换线路接手
+        if (code >= 2001 && code <= 2009) {
+            LOG.i("echo-tkRoute: io err " + code + ", skip engine switch");
+            return false;
+        }
+
+        // 解码器：先软解重试（同一地址、同一内核，只换解码通路）
+        if (code >= 4001 && code <= 4005) {
+            if (tkSoftRetried) return false;              // 已经软解试过一次了，交给后面的切内核
+            int pl = (mVodPlayerCfg == null) ? 2 : mVodPlayerCfg.optInt("pl", 2);
+            if (pl != 2 && pl != 4) return false;         // 当前不是 EXO，软解由各内核自己管
+            if (webPlayUrl == null || webPlayUrl.isEmpty()) return false;
+            tkSoftRetried = true;
+            tkSoftRetryPending = true;
+            try {
+                com.github.tvbox.osc.player.ExoPlayer.tkForceSoft = true;
+            } catch (Throwable ignored) {
+            }
+            LOG.i("echo-tkRoute: decoder err " + code + ", retry with ffmpeg soft decode");
+            stopParse();
+            if (mVideoView != null) mVideoView.release();
+            goPlayUrl(webPlayUrl, webHeaderMap);
+            return true;
+        }
+
+        return false;
+    }
+
+    private boolean tkAutoEngineSwitch(String err) {'''
+    t2 = t2.replace(a6, b6, 1)
+
+    write_text(p2, t2)
+    log('  + 错误码分流：解码失败先软解重试，IO 失败直接换线路')
+
+
+def apply_ad_rules_live():
+    """U239：让「去广告」真的删得掉片内广告切片。
+
+    四处断点，全部在源码里实证过：
+      1. AdRuleUpdater.autoUpdate() 全仓没有调用点 —— 远程
+         nzsm/tvbox-server/tvbox.json（实测 58,975 字节，ads 118 条 + rules 19 条，
+         内含量子 7.166667、非凡 6.4、索尼 15.1666、星星、qihubf 的 m3u8 特征正则）
+         从来没被下载过，缓存 adrules.json 恒不存在，loadCache() 每次直接返回。
+         真正生效的只有 BuiltinAdRules 的 55 个域名 + 3 条正则。
+      2. M3u8.getRegex() 用 tsUrlPre.contains(host) 做字面量匹配，
+         "vip.lz*"、"*.ffzy*"、".*boku.*" 这类规则永远不可能命中；
+         而且命中第一组就 break，多组叠不上。
+      3. M3u8.scan() 时长比较用字符串前缀，清单写 7.16667 规则写 7.166667 就失效。
+      4. M3u8.clean() 只吃含 #EXTINF / #EXT-X-DISCONTINUITY 的正则，
+         量子那条 "[a-z0-9]{18,}.ts" 被直接忽略。
+
+    只让已有规则命中，不加任何新的激进规则；净化本身的
+    「删超 50% 回退原文」「删完不合法回退原文」两道兜底原样保留。
+    """
+    # ---- 1. 远程规则真正拉一次 ----
+    p1 = jp('app/src/main/java/com/github/tvbox/osc/api/ApiConfig.java')
+    t1 = read_text(p1)
+    if 'tkU239' in t1:
+        log('  = 远程规则调用点已存在（幂等跳过）')
+    else:
+        a1 = '''        //追加的广告拦截
+        if(infoJson.has("ads")){
+            for (JsonElement host : infoJson.getAsJsonArray("ads")) {
+                if(!AdBlocker.hasHost(host.getAsString())){
+                    AdBlocker.addAdHost(host.getAsString());
+                }
+            }
+        }
+    }
+'''
+        if t1.count(a1) != 1:
+            fail('U239 广告域名块锚点未命中 %d' % t1.count(a1), p1)
+        b1 = '''        //追加的广告拦截
+        if(infoJson.has("ads")){
+            for (JsonElement host : infoJson.getAsJsonArray("ads")) {
+                if(!AdBlocker.hasHost(host.getAsString())){
+                    AdBlocker.addAdHost(host.getAsString());
+                }
+            }
+        }
+        // tkU239：远程去广告规则真正拉一次。
+        // autoUpdate() 之前只有定义、全仓没有调用点 —— 等于死代码，
+        // tvbox-server/tvbox.json 里那 118 条域名和 19 条源特征正则一次都没下来过。
+        // 内部自带 24 小时节流 + 总开关判断 + 失败静默，换源时顺手调一次即可。
+        try {
+            com.github.tvbox.osc.util.AdRuleUpdater.autoUpdate();
+        } catch (Throwable ignored) {
+        }
+    }
+'''
+        t1 = t1.replace(a1, b1, 1)
+        write_text(p1, t1)
+        log('  + 远程去广告规则接入调用点（原来是死代码）')
+
+    # ---- 2. 开关打开时顺手拉一次（本地还没缓存） ----
+    p2 = jp('app/src/main/java/com/github/tvbox/osc/ui/fragment/ModelSettingFragment.java')
+    t2 = read_text(p2)
+    if 'tkU239sw' in t2:
+        log('  = 开关键已接远程规则（幂等跳过）')
+    else:
+        a2 = '''                if (!is_purify) {
+                    com.github.tvbox.osc.util.BuiltinAdRules.apply();
+                    com.github.tvbox.osc.util.AdRuleUpdater.loadCache();
+                }
+'''
+        if t2.count(a2) != 1:
+            fail('U239 开关块锚点未命中 %d' % t2.count(a2), p2)
+        b2 = '''                if (!is_purify) {
+                    com.github.tvbox.osc.util.BuiltinAdRules.apply();
+                    com.github.tvbox.osc.util.AdRuleUpdater.loadCache();
+                    // tkU239sw：刚打开开关时本地通常还没有缓存，顺手拉一次远程规则，
+                    // 不用等下次启动。拉不到就用内置规则，不影响播放。
+                    try {
+                        com.github.tvbox.osc.util.AdRuleUpdater.autoUpdate();
+                    } catch (Throwable ignored) {
+                    }
+                }
+'''
+        t2 = t2.replace(a2, b2, 1)
+        write_text(p2, t2)
+        log('  + 开关打开即拉远程规则')
+
+    # ---- 3~5. M3u8：host 通配 / 时长数值比 / URL 行正则 ----
+    p3 = jp('app/src/main/java/com/github/tvbox/osc/util/M3u8.java')
+    t3 = read_text(p3)
+    if 'tkU239' in t3:
+        log('  = m3u8 规则命中已修（幂等跳过）')
+        return
+
+    a3 = '''    private static List<String> getRegex(String tsUrlPre) {
+        HashMap<String, ArrayList<String>> hostsRegex = VideoParseRuler.getHostsRegex();
+        List<String> list = new ArrayList<>();
+        for (String host : hostsRegex.keySet()) {
+            if (!tsUrlPre.contains(host)) continue;
+            if (hostsRegex.get(host) == null) continue;
+            list = hostsRegex.get(host);
+            break;
+        }
+        List<String> merged = new ArrayList<>(list);
+        merged.addAll(GLOBAL_AD_REGEX);
+        return merged;
+    }
+'''
+    if t3.count(a3) != 1:
+        fail('U239 getRegex 锚点未命中 %d' % t3.count(a3), p3)
+
+    b3 = r'''    // tkU239：host 规则命中修正。原来用 tsUrlPre.contains(host) 做字面量匹配，
+    // tvbox.json 里 "vip.lz*"、"*.ffzy*"、".*boku.*" 这类写法永远不可能命中；
+    // 而且命中第一组就 break，多组规则叠不上。改为取 host 部分 + 通配/正则 + 全组合并。
+    private static String tkHostOf(String url) {
+        if (url == null) return "";
+        String s = url.trim();
+        int i = s.indexOf("://");
+        if (i > 0) s = s.substring(i + 3);
+        int j = s.indexOf('/');
+        if (j >= 0) s = s.substring(0, j);
+        int k = s.indexOf('?');
+        if (k >= 0) s = s.substring(0, k);
+        int c = s.indexOf(':');
+        if (c >= 0) s = s.substring(0, c);
+        return s.toLowerCase();
+    }
+
+    private static boolean tkHostHit(String rule, String host) {
+        if (rule == null || host == null) return false;
+        String r = rule.trim().toLowerCase();
+        if (r.length() == 0 || host.length() == 0) return false;
+        if (r.indexOf(".*") >= 0) {
+            try {
+                return Pattern.compile(r).matcher(host).find();
+            } catch (Throwable ignored) {
+            }
+        }
+        if (r.indexOf('*') >= 0) {
+            String[] parts = r.split("\\*", -1);
+            StringBuilder p = new StringBuilder();
+            for (int i = 0; i < parts.length; i++) {
+                if (i > 0) p.append(".*");
+                p.append(Pattern.quote(parts[i]));
+            }
+            try {
+                return Pattern.compile(p.toString()).matcher(host).find();
+            } catch (Throwable ignored) {
+            }
+        }
+        return host.contains(r);
+    }
+
+    // tkU239：时长按数值比，容差 0.01 秒。清单写 7.16667、规则写 7.166667 要能对上；
+    // 但 7.2 与 7.166667 差 0.033，不能算命中，否则会误删正片切片。
+    private static boolean tkDurHit(BigDecimal v, String ad) {
+        try {
+            double target = Double.parseDouble(ad);
+            if (target <= 0) return false;
+            return Math.abs(v.doubleValue() - target) < 0.01;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static boolean tkIsUrlRegex(String ad) {
+        if (ad == null) return false;
+        if (ad.indexOf(".ts") < 0 && ad.indexOf(".m3u8") < 0) return false;
+        return !isDouble(ad);
+    }
+
+    // tkU239：按行删「命中正则的分片行」。量子那类 [a-z0-9]{18,}.ts 规则
+    // 原来被 clean() 直接忽略，等于没配。整份清单都被删光时，
+    // purify() 里「删超 50% 回退原文」那道兜底会把它退回去，不会播不出来。
+    private static String tkScanUrlRegex(String content, String regex) {
+        try {
+            Pattern p = Pattern.compile(regex);
+            StringBuilder sb = new StringBuilder();
+            int removed = 0;
+            String pending = null;
+            for (String raw : content.split("\n", -1)) {
+                String item = raw.trim();
+                // 分片的 #EXTINF 先挂着：分片被删就一起扔掉，否则会留下孤儿 EXTINF 让播放器错位
+                if (item.startsWith(TAG_MEDIA_DURATION)) { pending = raw; continue; }
+                if (item.length() == 0 || item.charAt(0) == '#') {
+                    if (pending != null) { sb.append(pending).append("\n"); pending = null; }
+                    sb.append(raw).append("\n");
+                    continue;
+                }
+                // 行尾补一个换行再匹配：规则里常带 \s+（量子那条就是 ...ts\s+），
+                // 按行 trim 之后行尾没有空白，不补就永远匹配不上
+                if (p.matcher(item + "\n").find()) { removed += 1; pending = null; continue; }
+                if (pending != null) { sb.append(pending).append("\n"); pending = null; }
+                sb.append(raw).append("\n");
+            }
+            if (pending != null) sb.append(pending).append("\n");
+            if (removed > 0) currentAdCount += removed;
+            return sb.toString();
+        } catch (Throwable ignored) {
+            return content;
+        }
+    }
+
+    private static List<String> getRegex(String tsUrlPre) {
+        HashMap<String, ArrayList<String>> hostsRegex = VideoParseRuler.getHostsRegex();
+        List<String> merged = new ArrayList<>();
+        String host = tkHostOf(tsUrlPre);
+        for (String rule : hostsRegex.keySet()) {
+            ArrayList<String> one = hostsRegex.get(rule);
+            if (one == null || one.isEmpty()) continue;
+            if (!tkHostHit(rule, host)) continue;
+            for (String r : one) {
+                if (!merged.contains(r)) merged.add(r);
+            }
+        }
+        for (String r : GLOBAL_AD_REGEX) {
+            if (!merged.contains(r)) merged.add(r);
+        }
+        return merged;
+    }
+'''
+    t3 = t3.replace(a3, b3, 1)
+
+    a4 = '''            String ftStr = ft.toString(),ltStr = lt.toString(),tStr = t.toString();
+            for (String ad : ads) {
+                if (ad.startsWith("-")) {
+                    String adClean = ad.substring(1);
+                    // Match the last segment duration.
+                    if (ltStr.startsWith(adClean)) {
+                        needRemoveAd.add(groupCleaned);
+                        currentAdCount+=tCount;
+                        break;
+                    }
+                } else {
+                    // Match the first segment duration or total ad duration.
+                    if (ftStr.startsWith(ad) || tStr.startsWith(ad)) {
+                        needRemoveAd.add(groupCleaned);
+                        currentAdCount+=tCount;
+                        break;
+                    }
+                }
+            }
+'''
+    if t3.count(a4) != 1:
+        fail('U239 scan 时长段锚点未命中 %d' % t3.count(a4), p3)
+    b4 = '''            String ftStr = ft.toString(),ltStr = lt.toString(),tStr = t.toString();
+            for (String ad : ads) {
+                if (ad.startsWith("-")) {
+                    String adClean = ad.substring(1);
+                    // tkU239：时长按数值比（容差 0.01s），原字符串前缀匹配对不上
+                    // 「清单写 7.16667、规则写 7.166667」这种精度差
+                    if (tkDurHit(lt, adClean) || ltStr.startsWith(adClean)) {
+                        needRemoveAd.add(groupCleaned);
+                        currentAdCount+=tCount;
+                        break;
+                    }
+                } else {
+                    // tkU239：首段时长或整块总时长，数值命中任一即删
+                    if (tkDurHit(ft, ad) || tkDurHit(t, ad) || ftStr.startsWith(ad) || tStr.startsWith(ad)) {
+                        needRemoveAd.add(groupCleaned);
+                        currentAdCount+=tCount;
+                        break;
+                    }
+                }
+            }
+'''
+    t3 = t3.replace(a4, b4, 1)
+
+    a5 = '''    private static String clean(String line, List<String> ads) {
+        boolean scan = false;
+        for (String ad : ads) {
+            if (ad.contains(TAG_DISCONTINUITY) || ad.contains(TAG_MEDIA_DURATION)) line = scanAd(line,ad);
+            else if (isDouble(ad)) scan = true;
+        }
+        return scan ? scan(line, ads) : line;
+    }
+'''
+    if t3.count(a5) != 1:
+        fail('U239 clean 锚点未命中 %d' % t3.count(a5), p3)
+    b5 = '''    private static String clean(String line, List<String> ads) {
+        boolean scan = false;
+        for (String ad : ads) {
+            if (ad == null) continue;
+            if (ad.contains(TAG_DISCONTINUITY) || ad.contains(TAG_MEDIA_DURATION)) line = scanAd(line,ad);
+            else if (tkIsUrlRegex(ad)) line = tkScanUrlRegex(line, ad);   // tkU239
+            else if (isDouble(ad)) scan = true;
+        }
+        return scan ? scan(line, ads) : line;
+    }
+'''
+    t3 = t3.replace(a5, b5, 1)
+
+    write_text(p3, t3)
+    log('  + m3u8 规则命中修复（host 通配 / 时长数值比 / URL 行正则）')
+
+
 def apply_json_trailing_comma():
     """U235：配置解析容忍「尾逗号」，解析失败时留一条可查的日志。
 
@@ -18275,6 +19720,42 @@ def main():
 
     # U235：配置解析尾逗号容错
     _step('json_trailing_comma', apply_json_trailing_comma)
+
+    # U236：EXO 空闲连接按 NAT 寿命回收
+    _step('exo_conn_pool', apply_exo_conn_pool)
+
+    # U236：内核切换抛异常时回滚「只切一次」锁
+    _step('engine_switch_rollback', apply_engine_switch_rollback)
+
+    # U237：关掉「这条线路没有弹幕接口」提示
+    _step('danmu_tip_off', apply_danmu_tip_off)
+
+    # U239：去广告真能删掉片内切片（远程规则死代码 + m3u8 规则命中三处）
+    _step('ad_rules_live', apply_ad_rules_live)
+
+    # U241：净化不该挡正事（noAd 短词误伤 av 线路 / 旧净化清单串集）
+    _step('ad_net_guard', apply_ad_net_guard)
+
+    # U242：没 DISCONTINUITY 的清单也做广告块识别（时长离群，不认源名）
+    _step('ad_block_generic', apply_frame_misalign_generic)
+
+    # U243：内核路由（删切内核提示 / 切前探地址 / pl=1 导 EXO / MPV 不可用回落）
+    _step('engine_route', apply_engine_route_fix)
+
+    # U244：按错误码分流兜底（解码失败先软解重试，IO 失败直接换线路）
+    _step('error_route', apply_error_code_routing)
+
+    # U245：U225~U244 复检后的修复（探地址判死 / 预判查能力 / 错误码时效 / 换集重置 / IO 直达 / 时长离群补跑）
+    _step('audit_fix', apply_code_audit_fix_u245)
+
+    # U246：MPV 播一秒停一秒 —— 缓存水位抬深（起播速度不变）
+    _step('mpv_stutter_fix', apply_mpv_stutter_fix_u246)
+
+    # U247：OkGo 回调 body 为空时的空指针（某些片播放闪退的根因）
+    _step('null_guard', apply_null_guard_u247)
+
+    # U248：首页源把「没分类」当「源坏了」—— 有内容也算可用（治源出现不了 + 越用越慢）
+    _step('sort_content_accept', apply_sort_content_accept_u248)
 
     # ────────────────────────────────────────────────────────────────
     # 八 自检：交叉引用 + 孤儿引用 + 反向核对

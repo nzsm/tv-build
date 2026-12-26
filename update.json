@@ -1,7 +1,7 @@
 {
-  "versionCode": 1,
-  "versionName": "1.0.0",
-  "note": "更新说明：在这里写本版改了什么。",
-  "apkUrl": "https://raw.githubusercontent.com/nzsm/tv-build/main/apk/TVBox_release-python64_20261127-1717.apk",
-  "backupApkUrl": "https://nzsm.github.io/tv-build/apk/TVBox_release-python64_20261127-1717.apk"
+  "versionCode": 20261225,
+  "versionName": "1.0.0-U248",
+  "note": "U245 探地址判死标准收紧（403/405/429 不再误判为死）+ 错误码只认 8 秒内 + IO 错直接换线\nU246 MPV 点播缓冲抬到 readahead 10 / cache-pause-wait 4，修「播一秒停一秒」\nU247 播放请求返回为空时的空指针闪退\nU248 首页源判据改成「有内容即算可用」，修源不出现、加载特别慢",
+  "apkUrl": "https://raw.githubusercontent.com/nzsm/tv-build/main/apk/TVBox_release-python64_20261225-1354.apk",
+  "backupApkUrl": "https://nzsm.github.io/tv-build/apk/TVBox_release-python64_20261225-1354.apk"
 }
