@@ -26,6 +26,9 @@
 #   云端编译日志第一行会打印：脚本版本 · 总行数 · 文件指纹(前8位)
 #   同一版本号而指纹不同 = 文件被改过；指纹也不同 = 换了另一个文件
 # ============================================================================
+# U249  设置页「清空缓存」后 2.5 秒内退出页面必崩：延时任务里 restartApp() 直接 startActivity，
+#       此时 Fragment 已 detach（mHost=null）→ IllegalStateException: not attached to Activity。
+#       同一个延时模式在「切配置后退回」和「本地配置权限回调」各有一处，一起补生命周期判断。
 # U248  首页源「出现不了 + 特别慢」：可用性判定只认分类，苹果CMS 系 JSON 站首页只回列表 →
 #       被判坏 → 白打一次 http 降档 → 缓存也不认 → 最后置空。改为有内容即算可用（四处统一）
 #       + 降档预算 8 次/分钟，别让死源把 3 线程池占满。
@@ -243,7 +246,7 @@ import xml.etree.ElementTree as ET
 SRC = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else '.')
 DEF_URL = sys.argv[2] if len(sys.argv) > 2 else ''
 APP_NAME = sys.argv[3] if len(sys.argv) > 3 else ''
-VER = 'VER-20260912-U248'   # 每改一次脚本必须同步这里（云端日志/排障只认它）
+VER = 'VER-20260912-U249'   # 每改一次脚本必须同步这里（云端日志/排障只认它）
 
 
 # ============ 固定改动清单（U117 起：不再有开关，全部写死）============
@@ -14720,6 +14723,76 @@ def apply_engine_route_fix():
     log('  + 删掉切内核提示；切之前先探地址，地址硬死就换线路')
 
 
+def apply_settings_crash_guard_u249():
+    """U249：设置页「清空缓存」后跳出页面必崩 —— Fragment not attached to Activity。
+
+    现场（设置页「上次崩溃」里留着的）：
+        java.lang.IllegalStateException: Fragment ... not attached to Activity
+          at androidx.fragment.app.Fragment.startActivity
+          at androidx.fragment.app.Fragment.startActivity
+          at ...ModelSettingFragment.restartApp
+
+    链路：
+      点「清空缓存」→ 后台线程清目录 → 回主线程弹 Toast → 起一个 2500ms 的延时任务
+      → 这 2.5 秒里用户退回主页或进播放页，设置页 detach
+      → 延时到点 → restartApp() 里 startActivity() → Fragment 的 mHost 已是 null
+      → 直接抛 IllegalStateException，进程闪退。
+
+    这不是偶发，是必然：只要在 2.5 秒内离开设置页就崩。
+    修法：起 Activity / 退 Activity 之前先确认 Fragment 还挂着；用户已经离开就静静退出，
+    不往已销毁的页面上塞 Activity，也不用 try-catch 把异常咽掉。
+    """
+    p = jp('app/src/main/java/com/github/tvbox/osc/ui/fragment/ModelSettingFragment.java')
+    t = read_text(p)
+    if 'tkU249' in t:
+        log('  = 设置页重启防护已加（幂等跳过）')
+        return
+
+    # 1) 崩溃点本体：restartApp()
+    a = """    private void restartApp() {
+        if (mContext == null) return;"""
+    if t.count(a) != 1:
+        fail('U249 restartApp 锚点未命中 %d' % t.count(a), p)
+    b = """    private void restartApp() {
+        if (mContext == null) return;
+        // tkU249：本方法由 2.5 秒延时任务调用，等待期间设置页可能已经 detach。
+        // detach 之后 Fragment 的 mHost 为 null，startActivity 会抛
+        // IllegalStateException: Fragment ... not attached to Activity，直接闪退。
+        // 用户既然已经离开设置页，就不该再强杀进程重启。
+        if (!isAdded() || getActivity() == null) return;"""
+    t = t.replace(a, b, 1)
+
+    # 2) 切换配置后的 onBackPressed，同样是延时任务
+    a = """            public void run() {
+                if (mActivity != null && !mActivity.isFinishing()) {
+                    mActivity.onBackPressed();
+                }
+            }"""
+    if t.count(a) != 1:
+        fail('U249 onBackPressed 锚点未命中 %d' % t.count(a), p)
+    b = """            public void run() {
+                // tkU249：同上，延时期间页面可能已销毁，先确认还挂着再退
+                if (!isAdded() || getActivity() == null) return;
+                if (mActivity != null && !mActivity.isFinishing()) {
+                    mActivity.onBackPressed();
+                }
+            }"""
+    t = t.replace(a, b, 1)
+
+    # 3) 本地配置入口挂在存储权限的异步回调里
+    a = """    private void openLocalFileActivity(boolean live) {
+        Intent intent = new Intent(mContext, LocalFileActivity.class);"""
+    if t.count(a) != 1:
+        fail('U249 openLocalFileActivity 锚点未命中 %d' % t.count(a), p)
+    b = """    private void openLocalFileActivity(boolean live) {
+        // tkU249：本方法挂在存储权限的异步回调里，回来时页面可能已经没了
+        if (!isAdded() || getActivity() == null) return;
+        Intent intent = new Intent(mContext, LocalFileActivity.class);"""
+    t = t.replace(a, b, 1)
+
+    write_text(p, t)
+    log('  ✓ 设置页 3 处补生命周期判断：离开页面后不再抛 Fragment not attached')
+
 def apply_sort_content_accept_u248():
     """U248：首页源「有的出现不了 + 加载特别慢」—— 判定把「没分类」当成「源坏了」。
 
@@ -19756,6 +19829,9 @@ def main():
 
     # U248：首页源把「没分类」当「源坏了」—— 有内容也算可用（治源出现不了 + 越用越慢）
     _step('sort_content_accept', apply_sort_content_accept_u248)
+
+    # U249：设置页「清空缓存」后 2.5 秒内退出页面必崩（延时任务里 Fragment 已 detach 还去 startActivity）
+    _step('settings_guard', apply_settings_crash_guard_u249)
 
     # ────────────────────────────────────────────────────────────────
     # 八 自检：交叉引用 + 孤儿引用 + 反向核对
