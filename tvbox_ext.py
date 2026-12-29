@@ -26,6 +26,12 @@
 #   云端编译日志第一行会打印：脚本版本 · 总行数 · 文件指纹(前8位)
 #   同一版本号而指纹不同 = 文件被改过；指纹也不同 = 换了另一个文件
 # ============================================================================
+# U250  个别源切换即闪退，且崩过之后重启仍崩、必须清存储数据才能恢复。
+#       根因：当前首页源以 key 形式存在 Hawk(HOME_API)，切到坏源时 key 已落盘，
+#       该源返回的数据结构有脏数据，界面上屏时抛异常崩溃；下次启动又按这个 key 恢复同一个坏源，
+#       形成启动即崩的死循环，只有清数据把 HOME_API 一起清掉才恢复。
+#       修法：首页数据上屏整段包 Throwable + 自动退到第一个可用源（只退一次）；
+#       详情页切源入口（点击/菜单键）包 Throwable，单个源炸掉只静默放弃，停在当前页。
 # U249  设置页「清空缓存」后 2.5 秒内退出页面必崩：延时任务里 restartApp() 直接 startActivity，
 #       此时 Fragment 已 detach（mHost=null）→ IllegalStateException: not attached to Activity。
 #       同一个延时模式在「切配置后退回」和「本地配置权限回调」各有一处，一起补生命周期判断。
@@ -246,7 +252,7 @@ import xml.etree.ElementTree as ET
 SRC = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else '.')
 DEF_URL = sys.argv[2] if len(sys.argv) > 2 else ''
 APP_NAME = sys.argv[3] if len(sys.argv) > 3 else ''
-VER = 'VER-20260912-U249'   # 每改一次脚本必须同步这里（云端日志/排障只认它）
+VER = 'VER-20260912-U250'   # 每改一次脚本必须同步这里（云端日志/排障只认它）
 
 
 # ============ 固定改动清单（U117 起：不再有开关，全部写死）============
@@ -14723,6 +14729,129 @@ def apply_engine_route_fix():
     log('  + 删掉切内核提示；切之前先探地址，地址硬死就换线路')
 
 
+def apply_switch_source_crash_guard_u250():
+    """U250：个别源切换即闪退、且崩过之后必须清存储数据才能恢复 —— 首页源与切源的通用防崩。
+
+    现场：
+      · 切到某个源时直接闪退；
+      · 崩过之后重启还是崩，只有「清除存储数据」才能回到正常。
+
+    为什么非清数据不可：
+      当前首页源是以 key 的形式持久化在 Hawk(HOME_API) 里的。切到坏源的那一下，
+      key 已经落盘了；这个源返回的数据结构有问题（缺字段 / 空列表 / 列表里有 null），
+      界面上屏时抛异常崩掉；下次启动仍然按这个 key 恢复同一个坏源，于是启动即崩，
+      形成死循环。清数据把 HOME_API 一并清掉，才退回第一个源。
+
+    修法（通用，不认源名、不记源状态、不弹任何提示）：
+      1) 首页数据「应用到界面」这一整段包 Throwable：结构异常不再崩，
+         并且自动退到列表里第一个可用源（不同 key 且 api 非空），把 key 写回、重载一次；
+         只退一次（记住已经退过的那个坏源 key），避免来回循环。
+      2) 详情页切源入口（点击 + 菜单键）包 Throwable：单个源炸掉只静默放弃，
+         并把 fallback 状态复位，用户停在当前页，可以照常点别的源。
+    """
+    # ── 1. HomeActivity：首页数据上屏防崩 + 坏源自动退让
+    p = jp('app/src/main/java/com/github/tvbox/osc/ui/activity/HomeActivity.java')
+    t = read_text(p)
+    if 'tkU250' in t:
+        log('  = 首页源防崩已加（幂等跳过）')
+        return
+
+    a = """    private SourceBean previousHomeSource;"""
+    if t.count(a) != 1:
+        fail('U250 字段锚点未命中 %d' % t.count(a), p)
+    b = """    private SourceBean previousHomeSource;
+    private String tkU250BadKey = null;   // tkU250：已经退让过的坏源 key，只退一次，防来回循环"""
+    t = t.replace(a, b, 1)
+
+    a = """                SourceBean home = ApiConfig.get().getHomeSourceBean();
+                showSuccess();
+                clearHomePages();"""
+    if t.count(a) != 1:
+        fail('U250 try 起点锚点未命中 %d' % t.count(a), p)
+    b = """                SourceBean home = ApiConfig.get().getHomeSourceBean();
+                try {
+                showSuccess();
+                clearHomePages();"""
+    t = t.replace(a, b, 1)
+
+    a = """                updateSortData(newSortData);
+                initViewPager(absXml);
+                updateHomeRec(absXml);"""
+    if t.count(a) != 1:
+        fail('U250 try 闭合锚点未命中 %d' % t.count(a), p)
+    b = """                updateSortData(newSortData);
+                initViewPager(absXml);
+                updateHomeRec(absXml);
+                } catch (Throwable tkTh250) {
+                    // tkU250：这个源返回的结构有脏数据（缺字段 / 空列表 / null 元素），上屏时会炸。
+                    // 不崩：静默退到第一个可用源，key 写回，再重载一次；只退一次。
+                    try {
+                        LOG.i("echo-u250 home apply fail: " + tkTh250.getClass().getSimpleName());
+                        String tkCurKey = (home == null || home.getKey() == null) ? "" : home.getKey();
+                        if (!tkCurKey.equals(tkU250BadKey)) {
+                            tkU250BadKey = tkCurKey;
+                            SourceBean tkFallback = null;
+                            for (SourceBean tkB : ApiConfig.get().getSourceBeanList()) {
+                                if (tkB == null) continue;
+                                String tkK = tkB.getKey() == null ? "" : tkB.getKey();
+                                String tkA = tkB.getApi() == null ? "" : tkB.getApi();
+                                if (tkK.equals(tkCurKey) || tkA.isEmpty()) continue;
+                                tkFallback = tkB;
+                                break;
+                            }
+                            if (tkFallback != null) {
+                                ApiConfig.get().setSourceBean(tkFallback);
+                                loadHomeSort(false);
+                            }
+                        }
+                    } catch (Throwable tkIgn250) {
+                    }
+                }"""
+    t = t.replace(a, b, 1)
+    write_text(p, t)
+    log('  ✓ 首页数据上屏包 Throwable；坏源自动退到首个可用源（只退一次）')
+
+    # ── 2. DetailActivity：切源入口防崩
+    p2 = jp('app/src/main/java/com/github/tvbox/osc/ui/activity/DetailActivity.java')
+    t2 = read_text(p2)
+
+    a = """                FastClickCheckUtil.check(v);
+                startDetailFallbackFromMenu();"""
+    if t2.count(a) != 1:
+        fail('U250 切源点击锚点未命中 %d' % t2.count(a), p2)
+    b = """                FastClickCheckUtil.check(v);
+                try {
+                    startDetailFallbackFromMenu();
+                } catch (Throwable tkTh250) {
+                    // tkU250：个别源在切源过程中抛出非 Exception 的错误（类缺失 / so 缺失 / 脏数据），
+                    // 静默放弃这次切源并把状态复位，用户停在当前页，可以继续点别的源。
+                    LOG.i("echo-u250 change source fail: " + tkTh250.getClass().getSimpleName());
+                    detailFallbackActive = false;
+                    detailFallbackSearching = false;
+                    detailFallbackSearchCollecting = false;
+                    detailFallbackLoadingCandidate = false;
+                }"""
+    t2 = t2.replace(a, b, 1)
+
+    a = """            startDetailFallbackFromMenu();
+            return true;"""
+    if t2.count(a) != 1:
+        fail('U250 菜单键切源锚点未命中 %d' % t2.count(a), p2)
+    b = """            try {
+                startDetailFallbackFromMenu();
+            } catch (Throwable tkTh250) {
+                LOG.i("echo-u250 change source fail(menu): " + tkTh250.getClass().getSimpleName());
+                detailFallbackActive = false;
+                detailFallbackSearching = false;
+                detailFallbackSearchCollecting = false;
+                detailFallbackLoadingCandidate = false;
+            }
+            return true;"""
+    t2 = t2.replace(a, b, 1)
+    write_text(p2, t2)
+    log('  ✓ 详情页切源（点击 / 菜单键）包 Throwable；失败静默放弃并复位状态')
+
+
 def apply_settings_crash_guard_u249():
     """U249：设置页「清空缓存」后跳出页面必崩 —— Fragment not attached to Activity。
 
@@ -19832,6 +19961,9 @@ def main():
 
     # U249：设置页「清空缓存」后 2.5 秒内退出页面必崩（延时任务里 Fragment 已 detach 还去 startActivity）
     _step('settings_guard', apply_settings_crash_guard_u249)
+
+    # U250：个别源切换闪退、崩过之后必须清数据 —— 首页源上屏与切源入口的通用防崩
+    _step('switch_source_guard', apply_switch_source_crash_guard_u250)
 
     # ────────────────────────────────────────────────────────────────
     # 八 自检：交叉引用 + 孤儿引用 + 反向核对
