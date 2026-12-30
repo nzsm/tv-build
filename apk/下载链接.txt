@@ -1,4 +1,4 @@
-最新 APK（手机浏览器打开即下载）：
-https://raw.githubusercontent.com/nzsm/tv-build/main/apk/TVBox_release-python64_20261230-1643.apk
-备用链接：
-https://nzsm.github.io/tv-build/apk/TVBox_release-python64_20261230-1643.apk
+最新版本：1.0.0-U252（versionCode 20261231）
+更新内容见 update.json 的 note 字段
+直链：https://raw.githubusercontent.com/nzsm/tv-build/main/apk/TVBox_release-python64_20261231-0345.apk
+备用：https://nzsm.github.io/tv-build/apk/TVBox_release-python64_20261231-0345.apk

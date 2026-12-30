@@ -255,7 +255,7 @@ import xml.etree.ElementTree as ET
 SRC = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else '.')
 DEF_URL = sys.argv[2] if len(sys.argv) > 2 else ''
 APP_NAME = sys.argv[3] if len(sys.argv) > 3 else ''
-VER = 'VER-20260912-U251'   # 每改一次脚本必须同步这里（云端日志/排障只认它）
+VER = 'VER-20260912-U252'   # 每改一次脚本必须同步这里（云端日志/排障只认它）
 
 
 # ============ 固定改动清单（U117 起：不再有开关，全部写死）============
@@ -9612,7 +9612,9 @@ def apply_version_code():
     """versionCode 改成 UTC 日期数字（YYYYMMDD），versionName 带上补丁号（同日重复跑幂等）。"""
     g = jp('app/build.gradle')
     t = read_text(g)
-    vc = time.strftime('%Y%m%d', time.gmtime())
+    # tkU252：改按本地日期取号。按 UTC 时，北京 08:00 前发的版会落到前一天，
+    # 和上一版撞成同一个 versionCode，手机不认、覆盖安装失败。
+    vc = time.strftime('%Y%m%d', time.localtime())
     m = re.search(r'versionCode\s+(\d+)', t)
     if not m:
         fail('build.gradle 里找不到 versionCode', 'apply_version_code')
@@ -14812,6 +14814,86 @@ def apply_portrait_btn_late_u251():
 
     write_text(p, t)
     log('  ✓ 起播后 4 个时间点补刷旋屏按钮；getVideoSize 加空保护')
+
+
+def apply_portrait_btn_no_side_effect_u252():
+    """U252：修正 U251 补刷旋屏按钮时把整个底栏一起重写的问题。
+
+    U251 在起播后 300/900/1800/3000ms 各调一次 initLandscapePortraitBtnInfo()，
+    而它内部会连带执行 updatePortraitMenu(isPortrait)，一次性重写底栏 16 个控件的可见性：
+      解析 / 标签 / 刷新 / 比例 / IJK / 片头 / 片尾 / 重置 / 投屏 / 字幕 / 音轨 / 画面 / 弹幕 / 弹幕搜索 / 屏显
+    起播后几秒内连跑 4 次 → 底栏被反复重排，按钮闪失、跳动，就是「本来好好的底栏变成这样」。
+
+    修法：补刷只动「竖屏 / 横屏」这一个按钮，判据与原方法一致，绝不碰底栏其他控件。
+    """
+    p = jp('app/src/main/java/com/github/tvbox/osc/player/controller/VodController.java')
+    t = read_text(p)
+    if 'tkU252' in t:
+        log('  = 旋屏按钮补刷已改为独立刷新（幂等跳过）')
+        return
+
+    # 1) 补刷循环里的调用换成只刷一个按钮
+    a = """                    public void run() {
+                        try {
+                            initLandscapePortraitBtnInfo();
+                        } catch (Throwable tkIgn) {
+                        }
+                    }"""
+    if t.count(a) != 1:
+        fail('U252 补刷循环锚点未命中 %d' % t.count(a), p)
+    b = """                    public void run() {
+                        try {
+                            refreshPortraitBtnOnly();   // tkU252：只刷旋屏按钮，不碰底栏其他控件
+                        } catch (Throwable tkIgn) {
+                        }
+                    }"""
+    t = t.replace(a, b, 1)
+
+    # 2) 新增独立刷新方法
+    a = """    private void updatePortraitMenu(boolean isPortrait) {"""
+    if t.count(a) != 1:
+        fail('U252 方法插入锚点未命中 %d' % t.count(a), p)
+    b = """    // tkU252：只更新「竖屏 / 横屏」按钮本身。判据与 initLandscapePortraitBtnInfo 一致，
+    // 但【不】调用 updatePortraitMenu()，所以底栏其他控件不会被顺带重写、不会闪失。
+    private void refreshPortraitBtnOnly() {
+        try {
+            if (mLandscapePortraitBtn == null) return;
+            if (mControlWrapper == null || mActivity == null) {
+                mLandscapePortraitBtn.setVisibility(GONE);
+                return;
+            }
+            if (ScreenUtils.isTv(mActivity)) {
+                mLandscapePortraitBtn.setVisibility(GONE);
+                return;
+            }
+            boolean isPortrait = getResources().getConfiguration().orientation == Configuration.ORIENTATION_PORTRAIT;
+            int[] vs = mControlWrapper.getVideoSize();
+            if (vs == null || vs.length < 2) vs = new int[]{0, 0};
+            int width = vs[0];
+            int height = vs[1];
+            long duration = safeTimeMs(mControlWrapper.getDuration());
+            boolean shortVideo = duration > 0 && duration < 12 * 60 * 1000L;
+            boolean showButton = width > 0 && height > 0 && (width <= height || shortVideo)
+                    && ScreenUtils.getSqrt(mActivity) < 10.0;
+            mLandscapePortraitBtn.setVisibility(showButton ? VISIBLE : GONE);
+            if (showButton) mLandscapePortraitBtn.setText(isPortrait ? "横屏" : "竖屏");
+        } catch (Throwable tkIgn3) {
+        }
+    }
+
+    private void updatePortraitMenu(boolean isPortrait) {"""
+    t = t.replace(a, b, 1)
+
+    # 3) 订正 U251 里那句错误注释，免得后来人照抄
+    a = """    // 这里在起播后按几个时间点补刷，尺寸一到就显示；设可见性是幂等操作，重复调用无副作用。"""
+    if t.count(a) == 1:
+        b = """    // 这里在起播后按几个时间点补刷，尺寸一到就显示。
+    // tkU252：补刷只能调用 refreshPortraitBtnOnly()，不能调本方法 —— 本方法内部会连带
+    // updatePortraitMenu()，把底栏 16 个控件的可见性一起重写，短时间内连跑多次就会闪失。"""
+        t = t.replace(a, b, 1)
+
+    write_text(p, t)
+    log('  ✓ 旋屏按钮改为独立刷新，底栏不再被连带重写')
 
 
 def apply_switch_source_crash_guard_u250():
@@ -20052,6 +20134,7 @@ def main():
 
     # U251：竖屏视频的「竖屏/横屏」按钮出现得晚甚至不出现（只在起播那一刻判一次）
     _step('portrait_btn_late', apply_portrait_btn_late_u251)
+    _step('portrait_btn_fix', apply_portrait_btn_no_side_effect_u252)
 
     # ────────────────────────────────────────────────────────────────
     # 八 自检：交叉引用 + 孤儿引用 + 反向核对
