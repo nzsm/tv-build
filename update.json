@@ -1,7 +1,7 @@
 {
-  "versionCode": 20261229,
-  "versionName": "1.0.0-U250",
-  "note": "U250 个别源切换即闪退、且崩过之后重启仍崩必须清数据 —— 首页数据上屏整段包 Throwable，坏源自动退到首个可用源并写回 key（只退一次）；详情页切源入口（点击/菜单键）包 Throwable，失败静默放弃并复位状态\nU249 设置页「清空缓存」后 2.5 秒内退出页面必崩（Fragment not attached to Activity）—— 3 处补生命周期判断\nU248 首页源判据改成「有内容即算可用」，修源不出现、加载特别慢\nU247 播放请求返回为空时的空指针闪退\nU246 MPV 点播缓冲抬到 readahead 10 / cache-pause-wait 4，修「播一秒停一秒」",
-  "apkUrl": "https://raw.githubusercontent.com/nzsm/tv-build/main/apk/TVBox_release-python64_20261230-0243.apk",
-  "backupApkUrl": "https://nzsm.github.io/tv-build/apk/TVBox_release-python64_20261230-0243.apk"
+  "versionCode": 20261230,
+  "versionName": "1.0.0-U251",
+  "note": "U251 竖屏视频顶部的「竖屏/横屏」按钮出不来或出得晚 —— 原来只在起播那一刻判一次视频尺寸，那时常是 0×0；改成起播后 300/900/1800/3000ms 补刷，尺寸一到就显示；getVideoSize 补空保护\nU250 个别源切换即闪退、崩过之后必须清数据 —— 首页数据上屏包 Throwable + 坏源自动退让 + 切源入口防崩\nU249 设置页「清空缓存」后 2.5 秒内退出页面必崩 —— 3 处补生命周期判断\nU248 首页源判据改成「有内容即算可用」，修源不出现、加载特别慢\nU247 播放请求返回为空时的空指针闪退",
+  "apkUrl": "https://raw.githubusercontent.com/nzsm/tv-build/main/apk/TVBox_release-python64_20261230-1643.apk",
+  "backupApkUrl": "https://nzsm.github.io/tv-build/apk/TVBox_release-python64_20261230-1643.apk"
 }

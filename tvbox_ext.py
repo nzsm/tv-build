@@ -26,6 +26,9 @@
 #   云端编译日志第一行会打印：脚本版本 · 总行数 · 文件指纹(前8位)
 #   同一版本号而指纹不同 = 文件被改过；指纹也不同 = 换了另一个文件
 # ============================================================================
+# U251  竖屏视频顶部「竖屏/横屏」按钮出不来的问题：原来只在 STATE_PLAYING 判一次，
+#       那一刻视频尺寸常是 0×0，判成不显示后就再没机会刷新，只能转一下屏幕才出来。
+#       起播后按 300/900/1800/3000ms 补刷（幂等），尺寸一到就显示；顺手给 getVideoSize 加空保护。
 # U250  个别源切换即闪退，且崩过之后重启仍崩、必须清存储数据才能恢复。
 #       根因：当前首页源以 key 形式存在 Hawk(HOME_API)，切到坏源时 key 已落盘，
 #       该源返回的数据结构有脏数据，界面上屏时抛异常崩溃；下次启动又按这个 key 恢复同一个坏源，
@@ -252,7 +255,7 @@ import xml.etree.ElementTree as ET
 SRC = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else '.')
 DEF_URL = sys.argv[2] if len(sys.argv) > 2 else ''
 APP_NAME = sys.argv[3] if len(sys.argv) > 3 else ''
-VER = 'VER-20260912-U250'   # 每改一次脚本必须同步这里（云端日志/排障只认它）
+VER = 'VER-20260912-U251'   # 每改一次脚本必须同步这里（云端日志/排障只认它）
 
 
 # ============ 固定改动清单（U117 起：不再有开关，全部写死）============
@@ -14729,6 +14732,88 @@ def apply_engine_route_fix():
     log('  + 删掉切内核提示；切之前先探地址，地址硬死就换线路')
 
 
+def apply_portrait_btn_late_u251():
+    """U251：竖屏视频顶部「竖屏 / 横屏」按钮出现得晚，甚至不出现 —— 只在起播那一刻判一次。
+
+    现象：有的视频两边黑、中间一条画面（竖屏比例），本该在顶部出现「竖屏」按钮一键切过去，
+    但按钮不出现；转动一下屏幕（Activity 重建）它才冒出来，或者出来得很晚。
+
+    根因（VodController.initLandscapePortraitBtnInfo）：
+      showButton 要求 width > 0 && height > 0 && (width <= height || 短视频)。
+      而它只在 onPlayStateChanged 的 STATE_PLAYING 里被调一次 —— 那一刻视频尺寸往往还是 0×0
+      （元信息还没回调），于是判成 false，按钮 GONE；之后没有任何地方再调它，
+      所以就算尺寸回来了也不会显示。转屏会重建 Activity，重走一遍初始化，才碰巧算对。
+      —— 这就是「要旋一下屏才出来」。
+
+    修法：起播后按 300 / 900 / 1800 / 3000ms 各补刷一次（纯设可见性，幂等，重复调用无副作用），
+    尺寸一到就显示；另外 getVideoSize() 在个别内核上会返回 null，原代码直接取下标，顺手补空保护。
+    """
+    p = jp('app/src/main/java/com/github/tvbox/osc/player/controller/VodController.java')
+    t = read_text(p)
+    if 'tkU251' in t:
+        log('  = 旋屏按钮补刷已加（幂等跳过）')
+        return
+
+    # 1) 起播分支：立刻算一次 + 补刷
+    a = """            case VideoView.STATE_PLAYING:
+                initLandscapePortraitBtnInfo();
+                startProgress();
+                break;"""
+    if t.count(a) != 1:
+        fail('U251 起播分支锚点未命中 %d' % t.count(a), p)
+    b = """            case VideoView.STATE_PLAYING:
+                initLandscapePortraitBtnInfo();
+                retryLandscapePortraitBtnInfo();   // tkU251：尺寸回调常晚于起播，补刷几次
+                startProgress();
+                break;"""
+    t = t.replace(a, b, 1)
+
+    # 2) 取尺寸防 null
+    a = """            int[] videoSize = mControlWrapper.getVideoSize();
+            int width = videoSize[0];
+            int height = videoSize[1];"""
+    if t.count(a) != 1:
+        fail('U251 尺寸读取锚点未命中 %d' % t.count(a), p)
+    b = """            int[] videoSize = mControlWrapper.getVideoSize();
+            // tkU251：个别内核在起播瞬间拿不到尺寸（返回 null），原来直接取下标会崩
+            if (videoSize == null || videoSize.length < 2) videoSize = new int[]{0, 0};
+            int width = videoSize[0];
+            int height = videoSize[1];"""
+    t = t.replace(a, b, 1)
+
+    # 3) 补刷方法
+    a = """    private void updatePortraitMenu(boolean isPortrait) {"""
+    if t.count(a) != 1:
+        fail('U251 方法插入锚点未命中 %d' % t.count(a), p)
+    b = """    // tkU251：竖屏视频的「竖屏 / 横屏」按钮，原来只在 STATE_PLAYING 判一次。
+    // 那一刻视频尺寸往往还是 0×0（元信息没回来），判成 false 就藏了，之后没有任何机会再显示，
+    // 只有转一下屏幕（Activity 重建）才重算 —— 表现就是「要旋一下才出来，或者出来得很晚」。
+    // 这里在起播后按几个时间点补刷，尺寸一到就显示；设可见性是幂等操作，重复调用无副作用。
+    private void retryLandscapePortraitBtnInfo() {
+        try {
+            final long[] tkDelays = {300L, 900L, 1800L, 3000L};
+            for (final long tkD : tkDelays) {
+                postDelayed(new Runnable() {
+                    @Override
+                    public void run() {
+                        try {
+                            initLandscapePortraitBtnInfo();
+                        } catch (Throwable tkIgn) {
+                        }
+                    }
+                }, tkD);
+            }
+        } catch (Throwable tkIgn2) {
+        }
+    }
+
+    private void updatePortraitMenu(boolean isPortrait) {"""
+    t = t.replace(a, b, 1)
+
+    write_text(p, t)
+    log('  ✓ 起播后 4 个时间点补刷旋屏按钮；getVideoSize 加空保护')
+
+
 def apply_switch_source_crash_guard_u250():
     """U250：个别源切换即闪退、且崩过之后必须清存储数据才能恢复 —— 首页源与切源的通用防崩。
 
@@ -19964,6 +20049,9 @@ def main():
 
     # U250：个别源切换闪退、崩过之后必须清数据 —— 首页源上屏与切源入口的通用防崩
     _step('switch_source_guard', apply_switch_source_crash_guard_u250)
+
+    # U251：竖屏视频的「竖屏/横屏」按钮出现得晚甚至不出现（只在起播那一刻判一次）
+    _step('portrait_btn_late', apply_portrait_btn_late_u251)
 
     # ────────────────────────────────────────────────────────────────
     # 八 自检：交叉引用 + 孤儿引用 + 反向核对
