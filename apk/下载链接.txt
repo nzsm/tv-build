@@ -1,4 +1,4 @@
-最新版本：1.0.0-U252（versionCode 20261231）
+最新版本：1.0.0-U253（versionCode 20261232）
 更新内容见 update.json 的 note 字段
-直链：https://raw.githubusercontent.com/nzsm/tv-build/main/apk/TVBox_release-python64_20261231-0345.apk
-备用：https://nzsm.github.io/tv-build/apk/TVBox_release-python64_20261231-0345.apk
+直链：https://raw.githubusercontent.com/nzsm/tv-build/main/apk/TVBox_release-python64_20261231-0851.apk
+备用：https://nzsm.github.io/tv-build/apk/TVBox_release-python64_20261231-0851.apk

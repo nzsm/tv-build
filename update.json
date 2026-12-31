@@ -1,7 +1,7 @@
 {
-  "versionCode": 20261231,
-  "versionName": "1.0.0-U252",
-  "note": "U252 修正 U251 引入的底栏错乱 —— U251 补刷旋屏按钮时调用了 initLandscapePortraitBtnInfo()，它内部会连带 updatePortraitMenu() 一次重写底栏 16 个控件的可见性，起播后 300/900/1800/3000ms 连跑 4 次，底栏反复重排、按钮闪失跳动；改成只刷「竖屏/横屏」这一个按钮（refreshPortraitBtnOnly）；versionCode 改按本地日期取号，避免同一天和上一版撞号\nU251 竖屏视频顶部的「竖屏/横屏」按钮出不来或出得晚 —— 原来只在起播那一刻判一次视频尺寸，那时常是 0×0；改成起播后 300/900/1800/3000ms 补刷，尺寸一到就显示；getVideoSize 补空保护\nU250 个别源切换即闪退、崩过之后必须清数据 —— 首页数据上屏包 Throwable + 坏源自动退让 + 切源入口防崩\nU249 设置页「清空缓存」后 2.5 秒内退出页面必崩 —— 3 处补生命周期判断\nU248 首页源判据改成「有内容即算可用」，修源不出现、加载特别慢\nU247 播放请求返回为空时的空指针闪退",
-  "apkUrl": "https://raw.githubusercontent.com/nzsm/tv-build/main/apk/TVBox_release-python64_20261231-0345.apk",
-  "backupApkUrl": "https://nzsm.github.io/tv-build/apk/TVBox_release-python64_20261231-0345.apk"
+  "versionCode": 20261232,
+  "versionName": "1.0.0-U253",
+  "note": "U253 闪退静默自救 —— 未捕获异常不再直接交回系统（交回去就是系统杀进程、用户看到闪退），改成先记录崩溃栈、再把首页拉起来、然后结束本进程，表现是「画面闪一下回到首页」，不弹任何提示；同一进程 10 秒内第二次崩溃仍交回系统，防启动阶段死循环。崩溃栈照旧落在 files/tk_crash.txt 与 /sdcard/NZ_crash.txt\nU252 修正 U251 引入的底栏错乱 —— U251 补刷旋屏按钮时调用了 initLandscapePortraitBtnInfo()，它内部会连带 updatePortraitMenu() 一次重写底栏 16 个控件的可见性，起播后 300/900/1800/3000ms 连跑 4 次，底栏反复重排、按钮闪失跳动；改成只刷「竖屏/横屏」这一个按钮（refreshPortraitBtnOnly）；versionCode 改按本地日期取号，避免同一天和上一版撞号\nU251 竖屏视频顶部的「竖屏/横屏」按钮出不来或出得晚 —— 原来只在起播那一刻判一次视频尺寸，那时常是 0×0；改成起播后 300/900/1800/3000ms 补刷，尺寸一到就显示；getVideoSize 补空保护\nU250 个别源切换即闪退、崩过之后必须清数据 —— 首页数据上屏包 Throwable + 坏源自动退让 + 切源入口防崩\nU249 设置页「清空缓存」后 2.5 秒内退出页面必崩 —— 3 处补生命周期判断\nU248 首页源判据改成「有内容即算可用」，修源不出现、加载特别慢\nU247 播放请求返回为空时的空指针闪退",
+  "apkUrl": "https://raw.githubusercontent.com/nzsm/tv-build/main/apk/TVBox_release-python64_20261231-0851.apk",
+  "backupApkUrl": "https://nzsm.github.io/tv-build/apk/TVBox_release-python64_20261231-0851.apk"
 }

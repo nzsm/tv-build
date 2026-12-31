@@ -255,7 +255,7 @@ import xml.etree.ElementTree as ET
 SRC = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else '.')
 DEF_URL = sys.argv[2] if len(sys.argv) > 2 else ''
 APP_NAME = sys.argv[3] if len(sys.argv) > 3 else ''
-VER = 'VER-20260912-U252'   # 每改一次脚本必须同步这里（云端日志/排障只认它）
+VER = 'VER-20260912-U253'   # 每改一次脚本必须同步这里（云端日志/排障只认它）
 
 
 # ============ 固定改动清单（U117 起：不再有开关，全部写死）============
@@ -5101,6 +5101,7 @@ def _snap():
 TK_CRASH_JAVA = r'''package com.github.tvbox.osc.util;
 
 import android.content.Context;
+import android.content.Intent;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -5111,14 +5112,16 @@ import java.util.Date;
 import java.util.Locale;
 
 /**
- * tk：闪退留痕。把未捕获异常（时间 / 版本 / 线程 / 异常 / 前 12 层栈）写进 files/tk_crash.txt，
- * 然后把异常交回系统原处理器——不吞崩溃，该崩还是崩，只是留下证据。
+ * tk：闪退留痕 + 静默自救。把未捕获异常（时间 / 版本 / 线程 / 异常 / 前 12 层栈）写进 files/tk_crash.txt，
+ * 再把首页拉起来、结束本进程 —— 用户看到的不是「App 没了」，而是「画面闪一下回到首页」。
+ * 同一进程 10 秒内第二次崩溃就交回系统原处理器，避免启动阶段死循环。
  * 关于对话框里能直接看到这份记录，手机 / 电视上不用 logcat 也能说清是哪一层崩的。
  */
 public class TkCrash implements Thread.UncaughtExceptionHandler {
     private static final String FN = "tk_crash.txt";
     private static Thread.UncaughtExceptionHandler sPrev;
     private static boolean sInstalled = false;
+    private static long sLastRecover = 0L;
     private final Context ctx;
 
     private TkCrash(Context c) {
@@ -5141,6 +5144,35 @@ public class TkCrash implements Thread.UncaughtExceptionHandler {
         try {
             save(th, ex);
         } catch (Throwable ignored) {
+        }
+        // tkU253：不再把异常原样交回系统。交回去 = 系统立刻杀进程 = 用户看到的「闪退」。
+        // 改成静默自救：先把首页重新拉起来，再结束本进程，表现是「画面闪一下回到首页」。
+        // 不弹任何提示（提示本身就是打扰）。
+        // 10 秒内第二次崩溃就认输、交回系统 —— 防止启动阶段死循环，也免得把真崩成习惯。
+        boolean recovered = false;
+        try {
+            long now = System.currentTimeMillis();
+            if (sLastRecover == 0L || now - sLastRecover > 10000L) {
+                sLastRecover = now;
+                Intent it = new Intent(ctx, com.github.tvbox.osc.ui.activity.HomeActivity.class);
+                it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                        | Intent.FLAG_ACTIVITY_CLEAR_TASK
+                        | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                ctx.startActivity(it);
+                recovered = true;
+                try {
+                    Thread.sleep(300L);
+                } catch (Throwable ignored) {
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        if (recovered) {
+            try {
+                android.os.Process.killProcess(android.os.Process.myPid());
+            } catch (Throwable ignored) {
+            }
+            return;
         }
         if (sPrev != null) {
             sPrev.uncaughtException(th, ex);
@@ -9614,6 +9646,8 @@ def apply_version_code():
     t = read_text(g)
     # tkU252：改按本地日期取号。按 UTC 时，北京 08:00 前发的版会落到前一天，
     # 和上一版撞成同一个 versionCode，手机不认、覆盖安装失败。
+    # 注意：同一天连发两版时上面这句仍会撞号，发版前手工把 build.gradle 里的
+    # versionCode 在当日号上加 1（20261231 → 20261232），否则手机不认新包。
     vc = time.strftime('%Y%m%d', time.localtime())
     m = re.search(r'versionCode\s+(\d+)', t)
     if not m:
